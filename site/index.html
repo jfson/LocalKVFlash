@@ -1965,8 +1965,26 @@
       setTimeout(() => { label.textContent = I18N[currentLang]["hero.copy"]; }, 1500);
     });
 
+    function detectPreferredLang() {
+      try {
+        const saved = localStorage.getItem("lkvf_site_lang");
+        if (saved === "zh" || saved === "en") return saved;
+      } catch {}
+      const langs = (navigator.languages && navigator.languages.length)
+        ? navigator.languages
+        : [navigator.language || "en"];
+      for (const l of langs) {
+        const low = String(l || "").toLowerCase();
+        if (low.startsWith("zh")) return "zh";
+        if (low.startsWith("en")) return "en";
+      }
+      return "en";
+    }
+
     document.getElementById("lang-toggle").addEventListener("click", () => {
-      applyLang(currentLang === "en" ? "zh" : "en");
+      const next = currentLang === "en" ? "zh" : "en";
+      try { localStorage.setItem("lkvf_site_lang", next); } catch {}
+      applyLang(next);
     });
 
     document.getElementById("theme-toggle").addEventListener("click", () => {
@@ -1975,7 +1993,7 @@
       root.setAttribute("data-theme", next);
     });
 
-    applyLang("en");
+    applyLang(detectPreferredLang());
   </script>
 </body>
 </html>
