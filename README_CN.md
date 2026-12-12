@@ -67,6 +67,20 @@ console.log(res.choices[0].message.content, res.lkvf);
 
 </details>
 
+## 小白必看：去哪里下载模型 & 按 Mac 内存选型推荐
+
+> **新手提示**：LocalKVFlash 是加速与统一内存扩容引擎，**安装包本身不包含几十 GB 的模型文件**。首次使用只需去 [**LM Studio**](https://lmstudio.ai/)（图形界面一键搜索下载，小白最推荐）或 [**Hugging Face（抱抱脸 `mlx-community`）**](https://huggingface.co/mlx-community) 下载任意开源模型。启动 LocalKVFlash 后会自动扫描 `~/.lmstudio/models` 与 `~/.cache/huggingface`，免手动配置路径即可开跑！
+
+**各档位 Mac 内存推荐开源模型**（Apple Silicon 首选 **MLX**；Windows / Linux 用户在 LM Studio 或抱抱脸搜同名 **GGUF Q4_K_M** 即可）：
+
+| Mac 内存 | 首推开源模型（MLX） | 备选 / 代码专精 | 体积约 | 体验定位 |
+| :--- | :--- | :--- | :---: | :--- |
+| **16 GB** | [`Qwen3-8B-4bit`](https://huggingface.co/mlx-community/Qwen3-8B-4bit) | [`Qwen3-4B-Instruct-2507-4bit`](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit) *(~118 tok/s)* | ~2.5–5 GB | 日常问答与代码极速流畅，同时刷网页、写代码零卡顿 |
+| **24 GB** | [`Qwen3-30B-A3B-4bit`](https://huggingface.co/mlx-community/Qwen3-30B-A3B-4bit) *(MoE · 81 tok/s)* | [`gemma-4-26B-A4B-it-4bit`](https://huggingface.co/mlx-community/gemma-4-26B-A4B-it-4bit) *(多模态)* | ~14–17 GB | 24G 甜点神选：30B 级大参数 + MoE 高速，长上下文交给 SSD |
+| **32 GB** | [`Qwen3-Coder-30B-A3B-Instruct-4bit`](https://huggingface.co/mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit) | [`Qwen3-32B-4bit`](https://huggingface.co/mlx-community/Qwen3-32B-4bit) / `Qwen4-35B-QAT` | ~17–22 GB | 借助冷表 SSD 卸载越级跑 30B–35B 旗舰代码与推理模型 |
+| **48 GB** | [`DeepSeek-R1-Distill-Qwen-32B-4bit`](https://huggingface.co/mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit) | `Qwen4-35B-5.2bit + DFlash2` *(102 tok/s)* | ~18–26 GB | 32B–35B 旗舰 + 多 Agent 64K 并发，仍留 >20 GB 空闲给工作 |
+| **48 GB+** *(64–128 GB)* | [`Llama-3.3-70B-Instruct-4bit`](https://huggingface.co/mlx-community/Llama-3.3-70B-Instruct-4bit) | 8-bit 高精度 32B / 70B+ 超大 MoE | ~40 GB+ | 畅跑 70B+ 旗舰或 8-bit 满血精度，搭配超大 SSD 多会话缓存池 |
+
 ## 核心实测 Benchmark（Apple M4 Pro 48GB · 正式 HTTP 接口）
 
 | 核心维度 | 真机实测数据 |

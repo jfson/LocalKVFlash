@@ -67,6 +67,20 @@ console.log(res.choices[0].message.content, res.lkvf);
 
 </details>
 
+## Model Guide (First-Time Users: Where to Get Models?)
+
+> **Important:** LocalKVFlash is an acceleration & unified-memory engine — it does **not** bundle multi-GB model weights. First download any open-source model via [**LM Studio**](https://lmstudio.ai/) *(easiest GUI search & download)* or [**Hugging Face (`mlx-community`)**](https://huggingface.co/mlx-community). LocalKVFlash automatically scans `~/.lmstudio/models` and `~/.cache/huggingface` on launch — zero manual path config!
+
+**Recommended Open-Source Models by Mac RAM** *(Windows / Linux users: search the same model names with **GGUF Q4_K_M** in LM Studio or Hugging Face)*:
+
+| Mac RAM | Recommended Primary Model (MLX) | Alternative / Coding Pick | Size | Best For |
+| :--- | :--- | :--- | :---: | :--- |
+| **16 GB** | [`Qwen3-8B-4bit`](https://huggingface.co/mlx-community/Qwen3-8B-4bit) | [`Qwen3-4B-Instruct-2507-4bit`](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit) *(~118 tok/s)* | ~2.5–5 GB | Everyday chat & coding while Chrome/IDE stay silky smooth |
+| **24 GB** | [`Qwen3-30B-A3B-4bit`](https://huggingface.co/mlx-community/Qwen3-30B-A3B-4bit) *(MoE · 81 tok/s)* | [`gemma-4-26B-A4B-it-4bit`](https://huggingface.co/mlx-community/gemma-4-26B-A4B-it-4bit) *(Multimodal)* | ~14–17 GB | Best speed-to-intelligence ratio; SSD absorbs long-context KV |
+| **32 GB** | [`Qwen3-Coder-30B-A3B-Instruct-4bit`](https://huggingface.co/mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit) | [`Qwen3-32B-4bit`](https://huggingface.co/mlx-community/Qwen3-32B-4bit) / `Qwen4-35B-QAT` | ~17–22 GB | Flagship 30B–35B coding & reasoning with cold-table SSD offload |
+| **48 GB** | [`DeepSeek-R1-Distill-Qwen-32B-4bit`](https://huggingface.co/mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit) | `Qwen4-35B-5.2bit + DFlash2` *(102 tok/s)* | ~18–26 GB | 32B–35B flagship + 64K multi-agent pools with >20 GB free RAM |
+| **48 GB+** *(64–128 GB)* | [`Llama-3.3-70B-Instruct-4bit`](https://huggingface.co/mlx-community/Llama-3.3-70B-Instruct-4bit) | 8-bit high-precision 32B / 70B+ MoE | ~40 GB+ | Full 70B+ & 8-bit fidelity with massive multi-session SSD pools |
+
 ## Core Benchmarks (Apple M4 Pro 48GB · HTTP API)
 
 | Pillar | Real-Machine Result |

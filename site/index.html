@@ -1177,6 +1177,7 @@
         <a href="#benchmarks" data-i18n="nav.bench">Benchmarks</a>
         <a href="#architecture" data-i18n="nav.arch">Architecture</a>
         <a href="#accelerators" data-i18n="nav.accel">Accelerators</a>
+        <a href="#models" data-i18n="nav.models">Models</a>
         <a href="#downloads" data-i18n="nav.dl">Downloads</a>
       </nav>
 
@@ -1606,11 +1607,88 @@
       </div>
     </section>
 
+    <!-- Beginner Model Guide (No Models Yet?) -->
+    <section id="models" class="block">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker" data-i18n="mod.kicker">04 / First-Time Model Guide</div>
+          <h2 class="section-title" data-i18n="mod.title">No models yet? Pick one by your Mac RAM</h2>
+        </div>
+        <p class="section-note" data-i18n="mod.note">
+          LocalKVFlash does not bundle multi-GB weights. Download any MLX (Mac) or GGUF (Win/Linux) model via LM Studio or Hugging Face — LocalKVFlash auto-scans both folders on launch.
+        </p>
+      </div>
+
+      <div class="inspiration-card">
+        <div class="inspiration-left">
+          <h3 data-i18n="mod.boxTitle">Where to Download Open-Source Models</h3>
+          <p data-i18n="mod.boxDesc">
+            Beginners: install LM Studio, search any model name below, and click Download (easiest GUI). Developers: download directly from Hugging Face (mlx-community). LocalKVFlash automatically detects ~/.lmstudio/models and ~/.cache/huggingface.
+          </p>
+        </div>
+        <div class="link-pills">
+          <a class="link-pill" href="https://lmstudio.ai/" target="_blank" rel="noopener">LM Studio (GUI) ↗</a>
+          <a class="link-pill" href="https://huggingface.co/mlx-community" target="_blank" rel="noopener">Hugging Face MLX ↗</a>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="mod.colRam">Mac RAM</th>
+              <th data-i18n="mod.colPrimary">Top Pick (MLX)</th>
+              <th data-i18n="mod.colAlt">Alt / Coding Pick</th>
+              <th data-i18n="mod.colSize">Approx. Size</th>
+              <th data-i18n="mod.colWhy">Best For</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono"><strong>16 GB</strong></td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/Qwen3-8B-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Qwen3-8B-4bit ↗</a></td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Qwen3-4B-4bit ↗</a> (~118 t/s)</td>
+              <td class="mono">~2.5–5 GB</td>
+              <td data-i18n="mod.r16">Fast daily chat &amp; coding while Chrome/IDE stay silky smooth</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>24 GB</strong></td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/Qwen3-30B-A3B-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Qwen3-30B-A3B-4bit ↗</a></td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/gemma-4-26B-A4B-it-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Gemma-4-26B-A4B ↗</a></td>
+              <td class="mono">~14–17 GB</td>
+              <td data-i18n="mod.r24">Sweet-spot 30B MoE speed &amp; intelligence; SSD absorbs long KV</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>32 GB</strong></td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Qwen3-Coder-30B-A3B ↗</a></td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/Qwen3-32B-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Qwen3-32B-4bit ↗</a> / Qwen4-35B</td>
+              <td class="mono">~17–22 GB</td>
+              <td data-i18n="mod.r32">Flagship 30B–35B coding &amp; reasoning with cold-table SSD offload</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>48 GB</strong></td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">DeepSeek-R1-32B-4bit ↗</a></td>
+              <td class="mono">Qwen4-35B-5.2bit + DFlash2 (102 t/s)</td>
+              <td class="mono">~18–26 GB</td>
+              <td data-i18n="mod.r48">32B–35B flagship + 64K multi-agent pools with &gt;20 GB free RAM</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>48 GB+</strong> (64–128 GB)</td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/Llama-3.3-70B-Instruct-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Llama-3.3-70B-4bit ↗</a></td>
+              <td class="mono">8-bit 32B / 70B+ MoE</td>
+              <td class="mono">~40 GB+</td>
+              <td data-i18n="mod.r64">Full 70B+ &amp; 8-bit fidelity with massive multi-session SSD pools</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- Downloads & Dual Repositories -->
     <section id="downloads" class="block">
       <div class="section-head">
         <div>
-          <div class="section-kicker" data-i18n="dl.kicker">04 / Releases &amp; Monorepo Modules</div>
+          <div class="section-kicker" data-i18n="dl.kicker">05 / Releases &amp; Monorepo Modules</div>
           <h2 class="section-title" data-i18n="dl.title">Download v0.2.0 or embed in 3 lines of code</h2>
         </div>
         <p class="section-note" data-i18n="dl.note">
@@ -1785,6 +1863,7 @@
         "nav.bench": "Benchmarks",
         "nav.arch": "Architecture",
         "nav.accel": "Accelerators",
+        "nav.models": "Models",
         "nav.dl": "Downloads",
         "hero.eyebrow": "Inspired by MiniMax MFlashKV · MIT Open Source",
         "hero.h1": "Up to 120 tok/s. Unified RAM beyond physical limits.",
@@ -1841,7 +1920,22 @@
         "ac4.desc": "Pairs compact same-family draft models with an Active-Parameter Ratio Guard (draft ≤ 25% target active params) to prevent MoE slowdowns.",
         "ac5.desc": "Zero-VRAM 4..5-gram prompt lookup on both MLX and llama.cpp GGUF — delivering 118.4 tok/s MLX (+47%) and 110.8 tok/s GGUF (+58%) on code edits.",
         "ac6.desc": "mx.async_eval Metal overlap plus an adaptive cooldown circuit breaker that guarantees non-repetitive chat never regresses.",
-        "dl.kicker": "04 / Releases & Monorepo Modules",
+        "mod.kicker": "04 / First-Time Model Guide",
+        "mod.title": "No models yet? Pick one by your Mac RAM",
+        "mod.note": "LocalKVFlash does not bundle multi-GB weights. Download any MLX (Mac) or GGUF (Win/Linux) model via LM Studio or Hugging Face — LocalKVFlash auto-scans both folders on launch.",
+        "mod.boxTitle": "Where to Download Open-Source Models",
+        "mod.boxDesc": "Beginners: install LM Studio, search any model name below, and click Download (easiest GUI). Developers: download directly from Hugging Face (mlx-community). LocalKVFlash automatically detects ~/.lmstudio/models and ~/.cache/huggingface.",
+        "mod.colRam": "Mac RAM",
+        "mod.colPrimary": "Top Pick (MLX)",
+        "mod.colAlt": "Alt / Coding Pick",
+        "mod.colSize": "Approx. Size",
+        "mod.colWhy": "Best For",
+        "mod.r16": "Fast daily chat & coding while Chrome/IDE stay silky smooth",
+        "mod.r24": "Sweet-spot 30B MoE speed & intelligence; SSD absorbs long KV",
+        "mod.r32": "Flagship 30B–35B coding & reasoning with cold-table SSD offload",
+        "mod.r48": "32B–35B flagship + 64K multi-agent pools with >20 GB free RAM",
+        "mod.r64": "Full 70B+ & 8-bit fidelity with massive multi-session SSD pools",
+        "dl.kicker": "05 / Releases & Monorepo Modules",
         "dl.title": "Download v0.2.0 or embed in 3 lines of code",
         "dl.note": "Every release artifact is built and published on GitHub only after passing the full automated test suite (48 pytest + npm test).",
         "dl.get": "Download .dmg",
@@ -1855,6 +1949,7 @@
         "nav.bench": "性能实测",
         "nav.arch": "实现原理",
         "nav.accel": "加速引擎",
+        "nav.models": "模型推荐",
         "nav.dl": "版本下载",
         "hero.eyebrow": "灵感源自 MiniMax MFlashKV · MIT 开源协议",
         "hero.h1": "本地部署可达 120 tok/s，统一内存突破运存上限。",
@@ -1911,7 +2006,22 @@
         "ac4.desc": "同家族小草稿模型自动配对，内置激活参数比护栏（草稿 ≤ 主模型激活参数 25%）杜绝 MoE 减速。",
         "ac5.desc": "0 额外显存的自适应 4..5-gram 提示词查表，全面覆盖 MLX（118.4 tok/s，+47%）与 GGUF（110.8 tok/s，+58%）。",
         "ac6.desc": "Metal 异步流水线（mx.async_eval）叠加自适应冷却熔断器，确保非重复闲聊零回退。",
-        "dl.kicker": "04 / Release 发行版与仓库模块",
+        "mod.kicker": "04 / 新手选模型指南",
+        "mod.title": "还没有模型？按你的 Mac 内存挑一个免费开源模型",
+        "mod.note": "LocalKVFlash 本身不包含几十 GB 模型文件。去 LM Studio 或 Hugging Face（抱抱脸）下载任意 MLX（Mac 首选）或 GGUF 模型后，启动软件即自动扫描识别。",
+        "mod.boxTitle": "去哪里下载开源模型？",
+        "mod.boxDesc": "小白最推荐：先装 LM Studio，直接搜下表里的模型名字一键下载；开发者也可从 Hugging Face (mlx-community) 拉取。LocalKVFlash 启动时会自动扫描 ~/.lmstudio/models 与 ~/.cache/huggingface，无需手动配路径（Windows/Linux 请搜同名 GGUF Q4_K_M）。",
+        "mod.colRam": "Mac 内存",
+        "mod.colPrimary": "首推模型（MLX）",
+        "mod.colAlt": "备选 / 代码专精",
+        "mod.colSize": "体积约",
+        "mod.colWhy": "体验定位",
+        "mod.r16": "日常问答与写代码极速流畅，刷网页、办公零卡顿",
+        "mod.r24": "24G 甜点神选：30B MoE 高速且聪明，长上下文交给 SSD",
+        "mod.r32": "借助冷表 SSD 卸载，越级流畅跑 30B–35B 旗舰代码与推理模型",
+        "mod.r48": "32B–35B 旗舰 + 多 Agent 64K 并发，仍为日常工作留出 >20 GB 内存",
+        "mod.r64": "畅跑 70B+ 旗舰或 8-bit 满血精度，搭配超大 SSD 多会话缓存池",
+        "dl.kicker": "05 / Release 发行版与仓库模块",
         "dl.title": "下载 v0.2.0 桌面端或 3 行代码嵌入 SDK",
         "dl.note": "所有发行包均在 48 项 pytest 与 npm test 全量自动化验证通过后构建发布至 GitHub Releases。",
         "dl.get": "下载 .dmg",

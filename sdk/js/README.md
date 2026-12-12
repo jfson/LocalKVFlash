@@ -10,6 +10,16 @@ Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD 
 
 > **Inspiration** — Directly inspired by **MiniMax MFlashKV** ([`MiniMax-AI/MFlashKV`](https://github.com/MiniMax-AI/MFlashKV) · [arXiv:2612.11484](https://arxiv.org/abs/2612.11484)), offloading cold model tables & multi-session KV memory pressure onto your NVMe SSD so Chrome, IDE & Docker stay silky smooth — and reclaiming 100% (`0 B`) the instant you quit.
 
+## No Local Models Yet? (Where to Download)
+
+LocalKVFlash does not bundle model weights. Download any open-source MLX (Mac) or GGUF (Windows/Linux) model via [LM Studio](https://lmstudio.ai/) or [Hugging Face (`mlx-community`)](https://huggingface.co/mlx-community) — LocalKVFlash auto-scans both on launch:
+
+- **16 GB Mac**: `mlx-community/Qwen3-8B-4bit` or `mlx-community/Qwen3-4B-Instruct-2507-4bit`
+- **24 GB Mac**: `mlx-community/Qwen3-30B-A3B-4bit` or `mlx-community/gemma-4-26B-A4B-it-4bit`
+- **32 GB Mac**: `mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit` or `mlx-community/Qwen3-32B-4bit`
+- **48 GB Mac**: `mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit` or `Qwen4-35B-5.2bit + DFlash2`
+- **48 GB+ Mac (64–128 GB)**: `mlx-community/Llama-3.3-70B-Instruct-4bit` or 8-bit 32B/70B+ MoE
+
 ## Core Benchmarks (Apple M4 Pro 48GB · Formal HTTP API)
 
 | Pillar | Real-Machine Result |
