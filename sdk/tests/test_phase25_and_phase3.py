@@ -197,6 +197,8 @@ def test_zero_footprint_lifecycles_ephemeral_and_pin_only(tmp_path: Path):
     cfg_eph.ssd.cache_dir = str(tmp_path / "eph")
     cfg_eph.ssd.block_tokens = 8
     cfg_eph.ssd.direct_io = False
+    cfg_eph.ssd.require_ssd = False
+    cfg_eph.ssd.reserve_free = "0"
     cfg_eph.ssd.lifecycle = "ephemeral"
     cfg_eph.memory.idle_ram_reclaim_seconds = 0
     s_eph = TieredCacheScheduler(cfg_eph, as_mlx=False)
@@ -215,6 +217,8 @@ def test_zero_footprint_lifecycles_ephemeral_and_pin_only(tmp_path: Path):
     cfg_pin.ssd.cache_dir = str(tmp_path / "pin")
     cfg_pin.ssd.block_tokens = 8
     cfg_pin.ssd.direct_io = False
+    cfg_pin.ssd.require_ssd = False
+    cfg_pin.ssd.reserve_free = "0"
     cfg_pin.ssd.lifecycle = "pin_only"
     cfg_pin.memory.idle_ram_reclaim_seconds = 0
     s_pin = TieredCacheScheduler(cfg_pin, as_mlx=False)

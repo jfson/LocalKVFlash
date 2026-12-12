@@ -16,7 +16,10 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable, Iterator, Sequence
 
-import mlx.core as mx
+try:
+    import mlx.core as mx
+except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
+    mx = None  # type: ignore[assignment]
 
 from localkvflash.backends.accelerators.governor import (
     SpeculationGovernor,

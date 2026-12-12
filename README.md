@@ -64,6 +64,7 @@ console.log(res.choices[0].message.content, res.lkvf);
 | Pillar | Real-Machine Result |
 | :--- | :--- |
 | **Unified Memory Expansion** | **16 GB → `28–60 GB` (`2.3×–5.0×`)** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · Exit residue **`0 B`** |
+| **Zero Impact on Daily Work** | **Offloads KV & cold-table load to NVMe SSD** — keeps RAM in `NORMAL` pressure so Chrome, IDE & Docker stay silky smooth (`0 B` on exit) |
 | **Near-API Speed** | **`118.4 tok/s`** MLX (`+47%`, 0 VRAM) · **`110.8 tok/s`** GGUF (`+58%`) · **`102.3 tok/s`** 35B+DFlash2 · **`28.9×–313.7×`** KV restore |
 | **Zero Weight Compression** | **`0.000000` logit drift** — 32 GB Mac unlocks `Qwen4-35B-QAT-5.2bit` (`33.90 → 21.98 GiB`, **`-11.92 GiB`**) |
 

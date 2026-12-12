@@ -23,8 +23,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-import mlx.core as mx
-import mlx.nn as nn
+try:
+    import mlx.core as mx
+    import mlx.nn as nn
+except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
+    mx = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+
+_NNModule = nn.Module if nn is not None else object
 
 from localkvflash.core.kernel import BasePlugin
 
@@ -127,7 +133,7 @@ class DFlash2Config:
         )
 
 
-class GroupedDynamicCausalConv(nn.Module):
+class GroupedDynamicCausalConv(_NNModule):
     """DFlash 2 two-stage grouped dynamic causal depthwise convolution.
 
     ``base_kernel`` has shape ``[2, K, H]`` (stage 0 = prepare/pre-sublayer,
@@ -175,7 +181,7 @@ class GroupedDynamicCausalConv(nn.Module):
         return self._apply_conv(x, self.base_kernel[1], delta_out)
 
 
-class DFlash2Attention(nn.Module):
+class DFlash2Attention(_NNModule):
     """DFlash 2 dual-context GQA attention with QK-norm, RoPE, and KV context cache."""
 
     def __init__(self, cfg: DFlash2Config) -> None:
@@ -263,7 +269,7 @@ class DFlash2Attention(nn.Module):
         return self.o_proj(out)
 
 
-class DFlash2MLP(nn.Module):
+class DFlash2MLP(_NNModule):
     def __init__(self, cfg: DFlash2Config) -> None:
         super().__init__()
         self.gate_proj = nn.Linear(cfg.hidden_size, cfg.intermediate_size, bias=False)
@@ -274,7 +280,7 @@ class DFlash2MLP(nn.Module):
         return self.down_proj(nn.silu(self.gate_proj(x)) * self.up_proj(x))
 
 
-class DFlash2DecoderLayer(nn.Module):
+class DFlash2DecoderLayer(_NNModule):
     def __init__(self, cfg: DFlash2Config) -> None:
         super().__init__()
         self.has_dynamic_conv = cfg.has_dynamic_conv
@@ -320,7 +326,7 @@ class DFlash2DecoderLayer(nn.Module):
         return x + h
 
 
-class DFlash2CandidateSelector(nn.Module):
+class DFlash2CandidateSelector(_NNModule):
     """Low-rank bilinear path selector over top-K unary draft candidates.
 
     ``Score_t(a, b) = U_t(b) + <A(a) * H(h_t), B(b)>``
@@ -401,7 +407,7 @@ class DFlash2CandidateSelector(nn.Module):
         return [int(cands_np[t][path_k[t]]) for t in range(M)]
 
 
-class DFlash2DraftModel(nn.Module):
+class DFlash2DraftModel(_NNModule):
     """Unified open-source MLX DFlash v1 & DFlash 2 block-diffusion draft model."""
 
     def __init__(self, cfg: DFlash2Config) -> None:

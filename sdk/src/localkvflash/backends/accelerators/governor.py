@@ -21,8 +21,14 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
-import mlx.core as mx
-import mlx.nn as nn
+try:
+    import mlx.core as mx
+    import mlx.nn as nn
+except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
+    mx = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+
+_NNModule = nn.Module if nn is not None else object
 
 
 @dataclass
@@ -235,7 +241,7 @@ def is_cache_speculation_safe(target_model: Any, target_cache: list[Any]) -> boo
 # Universal Native-Fidelity Layer Tapper
 # ---------------------------------------------------------------------------
 
-class _LayerTapProxy(nn.Module):
+class _LayerTapProxy(_NNModule):
     """Transparent proxy wrapping a single layer to capture its output tensor."""
 
     def __init__(self, wrapped: Any, sink: dict[int, mx.array], idx: int) -> None:

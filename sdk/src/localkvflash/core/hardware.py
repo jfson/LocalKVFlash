@@ -137,7 +137,28 @@ def _detect_disk_media(mount_point: Path) -> tuple[str, Optional[bool], str, str
             rot_path = Path(f"/sys/block/{base_dev}/queue/rotational")
             if rot_path.exists():
                 rot = rot_path.read_text().strip()
-                media = "ssd" if rot == "0" else "hdd"
+                # Cloud / VM virtual SCSI disks (Azure, KVM, VMware, WSL) often report rotational=1
+                # even when backed by NVMe/Premium SSDs — detect virtual vendors and avoid false HDD blocks.
+                vendor = ""
+                model = ""
+                for attr_name in ("vendor", "model"):
+                    ap = Path(f"/sys/block/{base_dev}/device/{attr_name}")
+                    if ap.exists():
+                        val = ap.read_text(errors="ignore").strip().lower()
+                        if attr_name == "vendor":
+                            vendor = val
+                        else:
+                            model = val
+                is_virtual = any(
+                    k in f"{vendor} {model} {base_dev}"
+                    for k in ("msft", "virtual", "qemu", "vmware", "vbox", "xen", "virtio", "vda", "xvda")
+                )
+                if rot == "0":
+                    media = "ssd"
+                elif is_virtual:
+                    media = "unknown"
+                else:
+                    media = "hdd"
                 rem_path = Path(f"/sys/block/{base_dev}/removable")
                 is_int = (rem_path.read_text().strip() == "0") if rem_path.exists() else None
                 bus = "NVMe" if base_dev.startswith("nvme") else "SATA/Block"

@@ -20,8 +20,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-import mlx.core as mx
-import mlx.nn as nn
+try:
+    import mlx.core as mx
+    import mlx.nn as nn
+except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
+    mx = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+
+_NNModule = nn.Module if nn is not None else object
 
 from localkvflash.backends.accelerators.dflash2 import _get_target_components
 from localkvflash.backends.accelerators.governor import (
@@ -108,7 +114,7 @@ class Eagle3Config:
         )
 
 
-class Eagle3Attention(nn.Module):
+class Eagle3Attention(_NNModule):
     """EAGLE-3 GQA attention receiving concatenated ``[embed, hidden]`` (2*H input)."""
 
     def __init__(self, cfg: Eagle3Config, input_dim: int) -> None:
@@ -142,7 +148,7 @@ class Eagle3Attention(nn.Module):
         return self.o_proj(out)
 
 
-class Eagle3MLP(nn.Module):
+class Eagle3MLP(_NNModule):
     def __init__(self, cfg: Eagle3Config) -> None:
         super().__init__()
         self.gate_proj = nn.Linear(cfg.hidden_size, cfg.intermediate_size, bias=False)
@@ -153,7 +159,7 @@ class Eagle3MLP(nn.Module):
         return self.down_proj(nn.silu(self.gate_proj(x)) * self.up_proj(x))
 
 
-class Eagle3MidLayer(nn.Module):
+class Eagle3MidLayer(_NNModule):
     def __init__(self, cfg: Eagle3Config, concat_input: bool = True) -> None:
         super().__init__()
         self.concat_input = concat_input
@@ -173,7 +179,7 @@ class Eagle3MidLayer(nn.Module):
         return x
 
 
-class Eagle3DraftModel(nn.Module):
+class Eagle3DraftModel(_NNModule):
     """Complete open-source MLX EAGLE-3 draft head."""
 
     def __init__(self, cfg: Eagle3Config, *, concat_input: bool = True) -> None:

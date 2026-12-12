@@ -601,17 +601,17 @@
       font-variant-numeric: tabular-nums;
     }
 
-    /* Headline 3-Pillar Strip */
+    /* Headline 4-Pillar Strip */
     .pillars-strip {
       border-top: 1px solid var(--border);
       border-bottom: 1px solid var(--border);
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       margin-bottom: 84px;
     }
 
     .pillar-cell {
-      padding: 34px 28px;
+      padding: 30px 24px;
       border-right: 1px solid var(--border);
     }
 
@@ -1327,6 +1327,15 @@
         <div class="pillar-title" data-i18n="p3.title">Zero Weight Re-Quantization</div>
         <p class="pillar-sub" data-i18n="p3.sub">Bit-exact native weights (max_logit_diff = 0). Unlocks Qwen4-35B-QAT-5.2bit on a 32 GB Mac by saving 11.92 GiB.</p>
       </div>
+
+      <div class="pillar-cell">
+        <div class="pillar-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 20h8"/><path d="M12 18v2"/><path d="M7 11h10"/></svg>
+        </div>
+        <div class="pillar-num">NORMAL</div>
+        <div class="pillar-title" data-i18n="p4.title">Work Uninterrupted</div>
+        <p class="pillar-sub" data-i18n="p4.sub">Offloads KV &amp; cold-table memory load onto NVMe SSD so Chrome, IDE &amp; Docker stay silky smooth — 0 B left on exit.</p>
+      </div>
     </section>
 
     <!-- Interactive RAM Tier Benchmarks -->
@@ -1791,6 +1800,8 @@
         "p2.sub": "+47% MLX & +58% GGUF code-edit decode (102.3 tok/s on 35B+DFlash2), plus 28.9×–313.7× instant KV restore.",
         "p3.title": "Zero Weight Re-Quantization",
         "p3.sub": "Bit-exact native weights (max_logit_diff = 0). Unlocks Qwen4-35B-QAT-5.2bit on a 32 GB Mac by saving 11.92 GiB.",
+        "p4.title": "Work Uninterrupted",
+        "p4.sub": "Offloads KV & cold-table memory load onto NVMe SSD so Chrome, IDE & Docker stay silky smooth — 0 B left on exit.",
         "bench.kicker": "01 / Real-Machine Telemetry",
         "bench.title": "Measured across 16 GB to 48 GB laptops",
         "bench.nativeCap": "Physical GPU/LLM RAM Ceiling",
@@ -1857,6 +1868,8 @@
         "p2.sub": "代码编辑生成 118.4 tok/s（MLX +47%）/ 110.8 tok/s（GGUF +58%）/ 35B+DFlash2 102.3 tok/s，上下文 313.7× 秒级恢复。",
         "p3.title": "零二次压缩模型权重",
         "p3.sub": "比特级原样精度（max_logit_diff = 0.000000），32 GB Mac 立省 11.92 GiB 内存直接解锁 Qwen4-35B-QAT-5.2bit。",
+        "p4.title": "跑模型不抢日常工作内存",
+        "p4.sub": "将冷表与海量上下文负载平滑迁移至 SSD，让浏览器、IDE 与日常办公全程丝滑不卡顿，关闭即刻 0 B 归还。",
         "bench.kicker": "01 / 真机实测遥测",
         "bench.title": "覆盖 16 GB 至 48 GB 笔记本实测数据",
         "bench.nativeCap": "原生可用 GPU / 模型内存上限",

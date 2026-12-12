@@ -18,7 +18,10 @@ import logging
 import threading
 from typing import Any, Callable, Iterator
 
-import mlx.core as mx
+try:
+    import mlx.core as mx
+except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
+    mx = None  # type: ignore[assignment]
 
 from localkvflash.backends.accelerators.dflash2 import _get_target_components
 from localkvflash.backends.accelerators.governor import (

@@ -215,6 +215,8 @@ def test_public_sdk_flashkv_pool_ephemeral(tmp_path: Path):
     cache_dir = tmp_path / "sdk_pool"
     cfg = LFConfig()
     cfg.ssd.block_tokens = 8
+    cfg.ssd.require_ssd = False
+    cfg.ssd.reserve_free = "0"
     cfg.memory.idle_ram_reclaim_seconds = 0
     with FlashKVPool(cache_dir=cache_dir, ssd_quota="50%", lifecycle="ephemeral", as_mlx=False, config=cfg) as pool:
         pool.persist(session_id="sdk-1", model_fp="f" * 64, token_ids=list(range(16)), prompt_cache=cache)
