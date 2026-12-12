@@ -366,7 +366,7 @@
       background: var(--bg-card);
       border-radius: 12px;
       overflow: hidden;
-      max-width: 520px;
+      max-width: 580px;
     }
 
     .cmd-tabs {
@@ -412,11 +412,10 @@
 
     .cmd-code {
       font-family: var(--mono);
-      font-size: 13px;
+      font-size: 12.5px;
+      line-height: 1.5;
       color: var(--fg);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      word-break: break-word;
     }
 
     .cmd-code .prompt-sign {
@@ -1225,13 +1224,14 @@
 
         <div class="cmd-box">
           <div class="cmd-tabs" role="tablist">
-            <button class="cmd-tab active" data-cmd="npx localkvflash" type="button">npx</button>
-            <button class="cmd-tab" data-cmd='pip install "localkvflash[mlx]"' type="button">pip (MLX)</button>
-            <button class="cmd-tab" data-cmd='pip install "localkvflash[llama]"' type="button">pip (GGUF)</button>
-            <button class="cmd-tab" data-cmd="brew install --cask localkvflash" type="button">Homebrew</button>
+            <button class="cmd-tab active" data-mode="agent" type="button" data-i18n="hero.tabAgent">Copy to Agent</button>
+            <button class="cmd-tab" data-mode="npx" data-cmd="npx localkvflash run -d" type="button">npx</button>
+            <button class="cmd-tab" data-mode="pip-mlx" data-cmd='pip install "localkvflash[mlx]"' type="button">pip (MLX)</button>
+            <button class="cmd-tab" data-mode="pip-gguf" data-cmd='pip install "localkvflash[llama-cpp]"' type="button">pip (GGUF)</button>
+            <button class="cmd-tab" data-mode="brew" data-cmd="brew install --cask localkvflash" type="button">Homebrew</button>
           </div>
           <div class="cmd-line">
-            <code class="cmd-code"><span class="prompt-sign">$</span><span id="cmd-text">npx localkvflash</span></code>
+            <code class="cmd-code"><span id="cmd-prefix" class="prompt-sign">🤖</span><span id="cmd-text">Install and start LocalKVFlash via `npx localkvflash run -d`, verify `npx localkvflash status --json`, and configure our local OpenAI base URL to `http://127.0.0.1:8100/v1` (docs: https://github.com/jfson/LocalKVFlash).</span></code>
             <button id="copy-cmd" class="copy-btn" type="button">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
               <span id="copy-label" data-i18n="hero.copy">Copy</span>
@@ -1792,6 +1792,8 @@
         "hero.desc": "Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD space as instant memory headroom so 16GB/24GB laptops smoothly run big open-source models while your browser, editor, and daily apps stay fast — and frees 100% of that space the moment you close it.",
         "hero.ctaApp": "Download Desktop App",
         "hero.ctaSdk": "SDK & CLI on GitHub ↗",
+        "hero.tabAgent": "Send to Agent",
+        "hero.agentPrompt": "Install and start LocalKVFlash via `npx localkvflash run -d`, verify `npx localkvflash status --json`, and configure our local OpenAI base URL to `http://127.0.0.1:8100/v1` (docs: https://github.com/jfson/LocalKVFlash).",
         "hero.copy": "Copy",
         "hero.copied": "Copied ✓",
         "p1.title": "Effective Unified RAM Expansion",
@@ -1860,6 +1862,8 @@
         "hero.desc": "本地跑 AI，电脑不再卡顿。LocalKVFlash 借用空闲固态硬盘（SSD）充当临时「扩容内存」，让 16GB / 24GB 笔记本也能流畅跑动原本装不下的大参数开源模型；同时刷网页、办公、写代码照样丝滑，关掉软件瞬间自动清空，不占一丁点空间。",
         "hero.ctaApp": "下载桌面客户端",
         "hero.ctaSdk": "前往 GitHub SDK ↗",
+        "hero.tabAgent": "一句话发给 Agent",
+        "hero.agentPrompt": "帮我用 `npx localkvflash run -d` 安装并启动 LocalKVFlash，用 `npx localkvflash status --json` 确认状态，然后把本地模型的 OpenAI 接口地址配置为 `http://127.0.0.1:8100/v1`（项目主页：https://github.com/jfson/LocalKVFlash）。",
         "hero.copy": "复制",
         "hero.copied": "已复制 ✓",
         "p1.title": "统一内存等效扩容",
@@ -1921,6 +1925,21 @@
 
     let currentLang = "en";
     let currentTier = "16";
+    let currentCmdMode = "agent";
+
+    function renderCmdBar() {
+      const activeTab = document.querySelector(`.cmd-tab[data-mode="${currentCmdMode}"]`) || document.querySelector(".cmd-tab");
+      document.querySelectorAll(".cmd-tab").forEach(t => t.classList.toggle("active", t === activeTab));
+      const prefixEl = document.getElementById("cmd-prefix");
+      const textEl = document.getElementById("cmd-text");
+      if (currentCmdMode === "agent") {
+        prefixEl.textContent = "AGENT ▸";
+        textEl.textContent = I18N[currentLang]["hero.agentPrompt"];
+      } else {
+        prefixEl.textContent = "$";
+        textEl.textContent = activeTab.dataset.cmd || "npx localkvflash run -d";
+      }
+    }
 
     function renderTier(tierKey) {
       currentTier = String(tierKey);
@@ -1956,6 +1975,7 @@
         if (dict[key]) el.innerHTML = dict[key];
       });
       renderTier(currentTier);
+      renderCmdBar();
     }
 
     document.querySelectorAll(".tier-btn").forEach(btn => {
@@ -1964,9 +1984,8 @@
 
     document.querySelectorAll(".cmd-tab").forEach(tab => {
       tab.addEventListener("click", () => {
-        document.querySelectorAll(".cmd-tab").forEach(t => t.classList.remove("active"));
-        tab.classList.add("active");
-        document.getElementById("cmd-text").textContent = tab.dataset.cmd;
+        currentCmdMode = tab.dataset.mode || "agent";
+        renderCmdBar();
       });
     });
 

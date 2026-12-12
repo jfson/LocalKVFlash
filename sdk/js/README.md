@@ -19,7 +19,15 @@ Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD 
 | **Near-API Speed** | **`118.4 tok/s`** MLX (`+47%`, 0 VRAM) · **`110.8 tok/s`** GGUF (`+58%`) · **`102.3 tok/s`** 35B+DFlash2 · **`28.9×–313.7×`** restore |
 | **Zero Weight Compression** | **`0.000000` logit drift** — 32 GB Mac unlocks `Qwen4-35B-QAT-5.2bit` (`-11.92 GiB` RAM saved) |
 
-## 1-Click Zero-Install CLI (macOS · Windows · Linux)
+## 1-Click: Copy One Sentence to Your AI Agent
+
+Paste this into Claude Code, Cursor, Codex, or any coding Agent to install, start, and wire up LocalKVFlash automatically:
+
+```text
+Install and start LocalKVFlash via `npx localkvflash run -d`, verify `npx localkvflash status --json`, and configure our local OpenAI base URL to `http://127.0.0.1:8100/v1` (docs: https://github.com/jfson/LocalKVFlash).
+```
+
+## Zero-Install CLI (macOS · Windows · Linux)
 
 Auto-bootstraps an isolated runtime in `~/.localkvflash/venv` on first run — works out of the box with MLX (Apple Silicon) and GGUF (Windows / Linux / Intel Mac):
 

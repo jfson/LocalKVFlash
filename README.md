@@ -24,10 +24,16 @@ Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD 
 
 > **Inspiration** — Directly inspired by **MiniMax MFlashKV** ([`MiniMax-AI/MFlashKV`](https://github.com/MiniMax-AI/MFlashKV) · [arXiv:2612.11484](https://arxiv.org/abs/2612.11484) · [Paper PDF](https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf)), bringing NVMe storage-compute KV co-design to 16–48 GB+ personal computers. Built on [Typer](https://github.com/fastapi/typer), [Rich](https://github.com/Textualize/rich), [MLX-LM](https://github.com/ml-explore/mlx-lm), and [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
-## Quick Start (CLI · SDK · App)
+## Quick Start (1-Click for Your Agent · CLI · SDK · App)
+
+**🤖 Easiest way — copy this one sentence to Claude Code, Cursor, Codex, or any AI Agent:**
+
+```text
+Install and start LocalKVFlash via `npx localkvflash run -d`, verify `npx localkvflash status --json`, and configure our local OpenAI base URL to `http://127.0.0.1:8100/v1` (docs: https://github.com/jfson/LocalKVFlash).
+```
 
 ```bash
-# Zero-install CLI (macOS / Windows / Linux)
+# Or run the zero-install CLI yourself (macOS / Windows / Linux)
 npx localkvflash run -d           # Start OpenAI (:8100/v1) & Ollama (:8100) proxy
 npx localkvflash status --json    # Live RAM / SSD / accelerator telemetry
 npx localkvflash accel on | off   # Toggle 6-tier lossless accelerator live

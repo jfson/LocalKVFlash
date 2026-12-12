@@ -24,10 +24,16 @@
 
 > **灵感来源** — 核心 NVMe KV-Cache 存算协同架构直接受启发于 **MiniMax MFlashKV**（[`MiniMax-AI/MFlashKV`](https://github.com/MiniMax-AI/MFlashKV) · [arXiv:2612.11484](https://arxiv.org/abs/2612.11484) · [论文 PDF](https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf)），将其重构落地到 16–48 GB+ 个人电脑。基于 [Typer](https://github.com/fastapi/typer)、[Rich](https://github.com/Textualize/rich)、[MLX-LM](https://github.com/ml-explore/mlx-lm) 与 [llama.cpp](https://github.com/ggml-org/llama.cpp) 构建。
 
-## 快速开始（CLI · SDK · 桌面端）
+## 快速开始（一句话发给 Agent · CLI · SDK · 桌面端）
+
+**🤖 最简单用法 —— 直接复制下面这句话发给你的 AI Agent（Cursor / Claude Code / Codex 等），让它帮你一键装好并接通：**
+
+```text
+帮我用 `npx localkvflash run -d` 安装并启动 LocalKVFlash，用 `npx localkvflash status --json` 确认状态，然后把本地模型的 OpenAI 接口地址配置为 `http://127.0.0.1:8100/v1`（项目主页：https://github.com/jfson/LocalKVFlash）。
+```
 
 ```bash
-# NPM 零安装 CLI（macOS / Windows / Linux 自动配置隔离环境）
+# 或手动运行 NPM 零安装 CLI（macOS / Windows / Linux 自动配置隔离环境）
 npx localkvflash run -d           # 启动 OpenAI (:8100/v1) & Ollama (:8100) 代理
 npx localkvflash status --json    # 实时查看内存 / SSD / 加速状态
 npx localkvflash accel on | off   # 实时开关 6 层无损加速引擎
