@@ -1,0 +1,12 @@
+name: qwen4_moe
+description: Qwen4 MoE hybrid architecture (30 linear_attention + 10 full_attention with QSA indexer + PLE conv)
+match:
+  model_types: ["qwen4_moe", "qwen4_exp", "qwen4_moe_text"]
+mlx_remapping:
+  qwen4_moe: qwen4_exp
+cache_policy:
+  block_tokens: 256
+  state_checkpoint_policy: semantic
+  state_guard_interval: 16384
+  quantize_cache_list_sub_indices: [0]  # Quantize main KV (sub[0]), keep QSA indexer KV (sub[1]) full precision
+  keep_indexer_in_ram: true

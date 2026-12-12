@@ -1,0 +1,1981 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LocalKVFlash — Expand Unified RAM for Local LLMs · Up to 120 tok/s</title>
+  <meta name="description" content="Expand your laptop's unified RAM for local LLMs without re-quantizing weights. Deploy the latest open-source models on your Mac at up to 120 tok/s — approaching commercial API speeds." />
+  <meta property="og:title" content="LocalKVFlash — Unified RAM Expansion & 120 tok/s Local LLM Engine" />
+  <meta property="og:description" content="4 KiB NVMe SSD KV-cache paging, cold sparse-table offload, 6-tier lossless speculative accelerators, and 0 B exit residue. Inspired by MiniMax MFlashKV." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://jfson.github.io/LocalKVFlash/" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <style>
+    :root {
+      --bg: #000000;
+      --bg-elev: #08080a;
+      --bg-card: #0c0c0f;
+      --bg-card-hover: #131317;
+      --fg: #ffffff;
+      --fg-secondary: #a1a1aa;
+      --fg-muted: #71717a;
+      --border: rgba(255, 255, 255, 0.11);
+      --border-strong: rgba(255, 255, 255, 0.26);
+      --grid: rgba(255, 255, 255, 0.042);
+      --glow: rgba(255, 255, 255, 0.085);
+      --inv-bg: #ffffff;
+      --inv-fg: #000000;
+      --bar-track: rgba(255, 255, 255, 0.10);
+      --bar-base: #52525b;
+      --bar-boost: #ffffff;
+      --tile-bg: #ffffff;
+      --tile-fg: #09090b;
+      --tile-border: rgba(255, 255, 255, 0.18);
+      --nav-bg: rgba(0, 0, 0, 0.78);
+      --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+      --sans: "SF Pro Display", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    }
+
+    [data-theme="light"] {
+      --bg: #ffffff;
+      --bg-elev: #fafafa;
+      --bg-card: #f5f5f7;
+      --bg-card-hover: #ececf0;
+      --fg: #09090b;
+      --fg-secondary: #52525b;
+      --fg-muted: #71717a;
+      --border: rgba(9, 9, 11, 0.10);
+      --border-strong: rgba(9, 9, 11, 0.28);
+      --grid: rgba(9, 9, 11, 0.045);
+      --glow: rgba(9, 9, 11, 0.055);
+      --inv-bg: #09090b;
+      --inv-fg: #ffffff;
+      --bar-track: rgba(9, 9, 11, 0.08);
+      --bar-base: #a1a1aa;
+      --bar-boost: #09090b;
+      --tile-bg: #09090b;
+      --tile-fg: #ffffff;
+      --tile-border: rgba(9, 9, 11, 0.14);
+      --nav-bg: rgba(255, 255, 255, 0.82);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--sans);
+      line-height: 1.55;
+      overflow-x: hidden;
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+
+    /* Engineering 1px grid backdrop */
+    .grid-backdrop {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      background-image:
+        linear-gradient(to right, var(--grid) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: radial-gradient(ellipse 85% 65% at 50% 0%, #000 35%, transparent 100%);
+      -webkit-mask-image: radial-gradient(ellipse 85% 65% at 50% 0%, #000 35%, transparent 100%);
+    }
+
+    .top-sheen {
+      position: fixed;
+      top: -220px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 980px;
+      height: 460px;
+      background: radial-gradient(ellipse at center, var(--glow) 0%, transparent 72%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .container {
+      position: relative;
+      z-index: 1;
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Sticky Navbar */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--nav-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-inner {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      font-size: 15px;
+    }
+
+    .app-icon-tile {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--tile-bg);
+      color: var(--tile-fg);
+      border: 1px solid var(--tile-border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .app-icon-tile svg {
+      width: 22px;
+      height: 22px;
+    }
+
+    .version-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--fg-muted);
+      border: 1px solid var(--border);
+      padding: 2px 7px;
+      border-radius: 999px;
+      letter-spacing: 0.01em;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      font-size: 13.5px;
+      color: var(--fg-secondary);
+    }
+
+    .nav-links a {
+      transition: color 0.18s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--fg);
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .icon-btn {
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--fg-secondary);
+      font-family: var(--mono);
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: border-color 0.18s ease, color 0.18s ease, background 0.18s ease;
+    }
+
+    .icon-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--fg);
+      background: var(--bg-card);
+    }
+
+    .btn-primary {
+      height: 44px;
+      padding: 0 20px;
+      border-radius: 10px;
+      background: var(--inv-bg);
+      color: var(--inv-fg);
+      border: 1px solid var(--inv-bg);
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      cursor: pointer;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    .btn-primary:hover {
+      opacity: 0.88;
+      transform: translateY(-1px);
+    }
+
+    .btn-primary.sm {
+      height: 34px;
+      padding: 0 14px;
+      font-size: 12.5px;
+      border-radius: 8px;
+    }
+
+    .btn-secondary {
+      height: 44px;
+      padding: 0 20px;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--fg);
+      border: 1px solid var(--border-strong);
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .btn-secondary:hover {
+      background: var(--bg-card);
+      border-color: var(--fg);
+      transform: translateY(-1px);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 76px 0 64px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+      gap: 48px;
+      align-items: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--fg-secondary);
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      margin-bottom: 22px;
+      transition: border-color 0.18s ease, color 0.18s ease;
+    }
+
+    .eyebrow:hover {
+      border-color: var(--border-strong);
+      color: var(--fg);
+    }
+
+    .pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--fg);
+      animation: pulse 2.2s infinite ease-in-out;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.3; transform: scale(0.8); }
+    }
+
+    .hero h1 {
+      font-size: clamp(2.45rem, 4.9vw, 4.15rem);
+      font-weight: 700;
+      letter-spacing: -0.045em;
+      line-height: 1.05;
+      margin-bottom: 20px;
+    }
+
+    .hero-speed-line {
+      font-size: clamp(1.05rem, 1.65vw, 1.28rem);
+      color: var(--fg);
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      margin-bottom: 12px;
+    }
+
+    .hero-speed-line strong {
+      font-family: var(--mono);
+      font-weight: 700;
+      padding: 1px 7px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--bg-card);
+    }
+
+    .hero-desc {
+      font-size: 15.5px;
+      color: var(--fg-secondary);
+      max-width: 560px;
+      margin-bottom: 30px;
+    }
+
+    .hero-ctas {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+
+    /* Command bar */
+    .cmd-box {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: 12px;
+      overflow: hidden;
+      max-width: 520px;
+    }
+
+    .cmd-tabs {
+      display: flex;
+      border-bottom: 1px solid var(--border);
+      padding: 0 8px;
+      gap: 4px;
+    }
+
+    .cmd-tab {
+      background: transparent;
+      border: none;
+      color: var(--fg-muted);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 9px 10px;
+      cursor: pointer;
+      position: relative;
+      transition: color 0.15s ease;
+    }
+
+    .cmd-tab.active {
+      color: var(--fg);
+    }
+
+    .cmd-tab.active::after {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: -1px;
+      height: 1.5px;
+      background: var(--fg);
+    }
+
+    .cmd-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      gap: 12px;
+    }
+
+    .cmd-code {
+      font-family: var(--mono);
+      font-size: 13px;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .cmd-code .prompt-sign {
+      color: var(--fg-muted);
+      margin-right: 8px;
+      user-select: none;
+    }
+
+    .copy-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--fg-secondary);
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-family: var(--mono);
+      font-size: 11px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      transition: all 0.16s ease;
+    }
+
+    .copy-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--fg);
+    }
+
+    /* Hero Right Hardware Telemetry Console */
+    .console-card {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.45);
+    }
+
+    [data-theme="light"] .console-card {
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.08);
+    }
+
+    .console-header {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--fg-secondary);
+    }
+
+    .console-dots {
+      display: flex;
+      gap: 6px;
+    }
+
+    .console-dots span {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+    }
+
+    .console-body {
+      padding: 26px 24px 24px;
+    }
+
+    .hero-emblem-row {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding-bottom: 22px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 22px;
+    }
+
+    .hero-koi-badge {
+      width: 72px;
+      height: 72px;
+      border-radius: 18px;
+      background: var(--tile-bg);
+      color: var(--tile-fg);
+      border: 1px solid var(--tile-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .hero-koi-badge svg {
+      width: 56px;
+      height: 56px;
+    }
+
+    .emblem-meta .model-name {
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .emblem-meta .engine-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--fg-secondary);
+      border: 1px solid var(--border);
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+
+    .meter-block {
+      margin-bottom: 16px;
+    }
+
+    .meter-label {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--fg-secondary);
+      margin-bottom: 7px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meter-label strong {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .meter-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--bar-track);
+      overflow: hidden;
+    }
+
+    .meter-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--fg);
+      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .meter-fill.muted {
+      background: var(--fg-muted);
+    }
+
+    .console-stats-grid {
+      margin-top: 20px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .mini-stat {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: 10px;
+      padding: 11px 12px;
+    }
+
+    .mini-stat .k {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--fg-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 4px;
+    }
+
+    .mini-stat .v {
+      font-family: var(--mono);
+      font-size: 15px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Headline 3-Pillar Strip */
+    .pillars-strip {
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      margin-bottom: 84px;
+    }
+
+    .pillar-cell {
+      padding: 34px 28px;
+      border-right: 1px solid var(--border);
+    }
+
+    .pillar-cell:last-child {
+      border-right: none;
+    }
+
+    .pillar-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 18px;
+      color: var(--fg);
+    }
+
+    .pillar-num {
+      font-family: var(--mono);
+      font-size: clamp(1.85rem, 3vw, 2.5rem);
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 8px;
+    }
+
+    .pillar-title {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    .pillar-sub {
+      font-size: 13.5px;
+      color: var(--fg-secondary);
+    }
+
+    /* Section chrome */
+    section.block {
+      padding: 72px 0;
+      border-top: 1px solid var(--border);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 36px;
+      flex-wrap: wrap;
+    }
+
+    .section-kicker {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--fg-muted);
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      font-size: clamp(1.65rem, 3vw, 2.35rem);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.15;
+    }
+
+    .section-note {
+      font-size: 14.5px;
+      color: var(--fg-secondary);
+      max-width: 480px;
+    }
+
+    /* Interactive Tier Benchmark Panel */
+    .tier-switcher {
+      display: inline-flex;
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg-card);
+      gap: 4px;
+    }
+
+    .tier-btn {
+      border: none;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-family: var(--mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 8px 16px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .tier-btn.active {
+      background: var(--inv-bg);
+      color: var(--inv-fg);
+    }
+
+    .tier-stage {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: var(--bg-elev);
+      padding: 30px;
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 36px;
+      align-items: center;
+      margin-bottom: 24px;
+    }
+
+    .bar-compare {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .bar-row-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .bar-row-head span {
+      color: var(--fg-secondary);
+    }
+
+    .bar-row-head strong {
+      font-size: 15px;
+      color: var(--fg);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .big-track {
+      height: 14px;
+      border-radius: 4px;
+      background: var(--bar-track);
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .big-bar {
+      height: 100%;
+      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .big-bar.native {
+      background: var(--bar-base);
+    }
+
+    .big-bar.expanded {
+      background: repeating-linear-gradient(
+        -45deg,
+        var(--bar-boost),
+        var(--bar-boost) 8px,
+        var(--fg-secondary) 8px,
+        var(--fg-secondary) 10px
+      );
+    }
+
+    .tier-metrics {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+    }
+
+    .tier-metric-box {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: 11px;
+      padding: 15px 16px;
+    }
+
+    .tier-metric-box .label {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--fg-muted);
+      margin-bottom: 5px;
+    }
+
+    .tier-metric-box .val {
+      font-family: var(--mono);
+      font-size: 17px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+
+    .tier-metric-box .hint {
+      font-size: 12px;
+      color: var(--fg-secondary);
+      margin-top: 3px;
+    }
+
+    /* Data Table */
+    .table-wrap {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow-x: auto;
+      background: var(--bg-elev);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--fg-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      background: var(--bg-card);
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    td.mono {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Inspiration Banner */
+    .inspiration-card {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      border-radius: 16px;
+      padding: 28px 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+
+    .inspiration-left {
+      max-width: 680px;
+    }
+
+    .inspiration-left h3 {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+
+    .inspiration-left p {
+      font-size: 14px;
+      color: var(--fg-secondary);
+    }
+
+    .link-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .link-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--bg-elev);
+      transition: background 0.16s ease, border-color 0.16s ease;
+    }
+
+    .link-pill:hover {
+      background: var(--inv-bg);
+      color: var(--inv-fg);
+      border-color: var(--inv-bg);
+    }
+
+    /* Architecture 2x2 Bento */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: 14px;
+      padding: 24px;
+      transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-card-hover);
+    }
+
+    a.card:hover {
+      transform: translateY(-2px);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .card-index {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--fg-muted);
+      letter-spacing: 0.06em;
+    }
+
+    .card-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--fg);
+    }
+
+    .card h3 {
+      font-size: 16.5px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .card p {
+      font-size: 13.5px;
+      color: var(--fg-secondary);
+      line-height: 1.6;
+    }
+
+    .card-meta {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Downloads Grid */
+    .dl-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .dl-card {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: 14px;
+      padding: 22px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: all 0.18s ease;
+    }
+
+    .dl-card:hover {
+      border-color: var(--fg);
+      transform: translateY(-2px);
+    }
+
+    .dl-card .os {
+      font-size: 15.5px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .dl-card .artifact {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      word-break: break-all;
+    }
+
+    .dl-card .cta {
+      margin-top: auto;
+      padding-top: 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Dual Repo Banner */
+    .repo-split {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .repo-card {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      border-radius: 16px;
+      padding: 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .repo-card:hover {
+      border-color: var(--fg);
+      transform: translateY(-2px);
+    }
+
+    .repo-slug {
+      font-family: var(--mono);
+      font-size: 14px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 40px 0 54px;
+      margin-top: 24px;
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 20px;
+      font-size: 13px;
+      color: var(--fg-muted);
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .footer-links a:hover {
+      color: var(--fg);
+    }
+
+    @media (max-width: 960px) {
+      .hero {
+        grid-template-columns: 1fr;
+        padding: 48px 0 42px;
+      }
+      .pillars-strip {
+        grid-template-columns: 1fr;
+      }
+      .pillar-cell {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .pillar-cell:last-child {
+        border-bottom: none;
+      }
+      .tier-stage {
+        grid-template-columns: 1fr;
+      }
+      .grid-3 {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .dl-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .nav-links {
+        display: none;
+      }
+    }
+
+    @media (max-width: 620px) {
+      .grid-2, .grid-3, .dl-grid, .repo-split, .tier-metrics {
+        grid-template-columns: 1fr;
+      }
+      .console-stats-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="grid-backdrop" aria-hidden="true"></div>
+  <div class="top-sheen" aria-hidden="true"></div>
+
+  <!-- Shared Exact App Leaping Koi SVG Symbol -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="koi-mark" viewBox="0 0 100 100">
+      <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M24 77 C24 53 41 36 61 30" stroke-width="3.8"/>
+        <path d="M58 20 Q72 11 84 15 Q80 29 69 36" stroke-width="3.6"/>
+        <path d="M58 20 Q60 30 69 36" stroke-width="3.6"/>
+        <circle cx="71" cy="21.5" r="2.5" stroke-width="2.5"/>
+        <path d="M82 19 Q89 22 89 29" stroke-width="2.0"/>
+        <path d="M56 33 Q47 25 37 21 M56 33 Q61 42 62 53" stroke-width="2.9"/>
+        <path d="M48 39 Q38 32 28 29 M48 39 Q53 49 53 60" stroke-width="2.7"/>
+        <path d="M40 46 Q30 41 21 40 M40 46 Q45 56 45 65" stroke-width="2.5"/>
+        <path d="M33 55 Q25 51 17 52 M33 55 Q37 63 38 70" stroke-width="2.3"/>
+        <path d="M28 65 Q21 63 15 64 M28 65 Q32 71 34 75" stroke-width="2.1"/>
+        <path d="M47 17 Q30 19 21 35" stroke-width="2.0"/>
+        <path d="M24 77 Q15 76 9 68 M24 77 Q24 88 37 90" stroke-width="3.3"/>
+        <path d="M23 78 L12 79 M24 78 L17 87 M25 78 L25 90" stroke-width="1.9"/>
+      </g>
+    </symbol>
+  </svg>
+
+  <!-- Navigation -->
+  <header class="nav">
+    <div class="nav-inner">
+      <a href="#top" class="brand">
+        <span class="app-icon-tile" aria-hidden="true">
+          <svg><use href="#koi-mark"></use></svg>
+        </span>
+        <span>LocalKVFlash</span>
+        <span class="version-tag">v0.2.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#benchmarks" data-i18n="nav.bench">Benchmarks</a>
+        <a href="#architecture" data-i18n="nav.arch">Architecture</a>
+        <a href="#accelerators" data-i18n="nav.accel">Accelerators</a>
+        <a href="#downloads" data-i18n="nav.dl">Downloads</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="lang-toggle" class="icon-btn" type="button" title="Switch language">中文</button>
+        <button id="theme-toggle" class="icon-btn" type="button" title="Invert Black & White">◐</button>
+        <a class="btn-primary sm" href="https://github.com/jfson/LocalKVFlash" target="_blank" rel="noopener">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div>
+        <a class="eyebrow" href="https://github.com/MiniMax-AI/MFlashKV" target="_blank" rel="noopener">
+          <span class="pulse-dot"></span>
+          <span data-i18n="hero.eyebrow">Inspired by MiniMax MFlashKV · MIT Open Source</span>
+          <span>↗</span>
+        </a>
+
+        <h1 data-i18n="hero.h1">Up to 120 tok/s. Unified RAM beyond physical limits.</h1>
+
+        <p class="hero-speed-line" data-i18n-html="hero.speed">
+          Run local LLMs on your Mac/PC at up to <strong>120 tok/s</strong> (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.
+        </p>
+
+        <p class="hero-desc" data-i18n="hero.desc">
+          Break low-memory limits without re-quantizing weights. LocalKVFlash combines 4 KiB NVMe SSD KV-cache paging, cold sparse-table offload, and a 6-tier lossless speculative engine — leaving strictly 0 B on disk when you quit.
+        </p>
+
+        <div class="hero-ctas">
+          <a class="btn-primary" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0" target="_blank" rel="noopener">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span data-i18n="hero.ctaApp">Download Desktop App</span>
+          </a>
+          <a class="btn-secondary" href="https://github.com/jfson/LocalKVFlash" target="_blank" rel="noopener">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span data-i18n="hero.ctaSdk">SDK &amp; CLI on GitHub ↗</span>
+          </a>
+        </div>
+
+        <div class="cmd-box">
+          <div class="cmd-tabs" role="tablist">
+            <button class="cmd-tab active" data-cmd="npx localkvflash" type="button">npx</button>
+            <button class="cmd-tab" data-cmd='pip install "localkvflash[mlx]"' type="button">pip (MLX)</button>
+            <button class="cmd-tab" data-cmd='pip install "localkvflash[llama]"' type="button">pip (GGUF)</button>
+            <button class="cmd-tab" data-cmd="brew install --cask localkvflash" type="button">Homebrew</button>
+          </div>
+          <div class="cmd-line">
+            <code class="cmd-code"><span class="prompt-sign">$</span><span id="cmd-text">npx localkvflash</span></code>
+            <button id="copy-cmd" class="copy-btn" type="button">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+              <span id="copy-label" data-i18n="hero.copy">Copy</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Monochrome Hardware Telemetry Console (Same Icon as App) -->
+      <aside class="console-card" aria-label="Live Hardware Telemetry Preview">
+        <div class="console-header">
+          <div class="console-dots"><span></span><span></span><span></span></div>
+          <span>LOCALKVFLASH · TELEMETRY</span>
+          <span>127.0.0.1:11435</span>
+        </div>
+        <div class="console-body">
+          <div class="hero-emblem-row">
+            <div class="hero-koi-badge" aria-hidden="true">
+              <svg><use href="#koi-mark"></use></svg>
+            </div>
+            <div class="emblem-meta">
+              <div class="model-name">Qwen4-35B-A3B · QAT 5.2-bit</div>
+              <div class="engine-pill">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                <span>ACCEL ENGINE · ON</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="meter-block">
+            <div class="meter-label">
+              <span>UNIFIED RAM (RESIDENT)</span>
+              <strong>21.98 / 32.0 GB</strong>
+            </div>
+            <div class="meter-track">
+              <div class="meter-fill" style="width: 68.7%;"></div>
+            </div>
+          </div>
+
+          <div class="meter-block">
+            <div class="meter-label">
+              <span>NVME SLAB POOL (4 KiB F_NOCACHE)</span>
+              <strong>11.92 / 48.0 GB</strong>
+            </div>
+            <div class="meter-track">
+              <div class="meter-fill muted" style="width: 24.8%;"></div>
+            </div>
+          </div>
+
+          <div class="console-stats-grid">
+            <div class="mini-stat">
+              <div class="k">PEAK DECODE</div>
+              <div class="v">118.4 t/s</div>
+            </div>
+            <div class="mini-stat">
+              <div class="k">WEIGHT DRIFT</div>
+              <div class="v">0.000000</div>
+            </div>
+            <div class="mini-stat">
+              <div class="k">EXIT RESIDUE</div>
+              <div class="v">0 B</div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- Top 3 Core Benchmark Strip -->
+    <section class="pillars-strip" aria-label="Headline Benchmarks">
+      <div class="pillar-cell">
+        <div class="pillar-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+        </div>
+        <div class="pillar-num">2.3×–5.0×</div>
+        <div class="pillar-title" data-i18n="p1.title">Effective Unified RAM Expansion</div>
+        <p class="pillar-sub" data-i18n="p1.sub">Turn 16 GB into 28–60 GB effective capacity and 32 GB into 68–84 GB — releasing 100% back to 0 B on exit.</p>
+      </div>
+
+      <div class="pillar-cell">
+        <div class="pillar-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        </div>
+        <div class="pillar-num">118.4 tok/s</div>
+        <div class="pillar-title" data-i18n="p2.title">Near-Commercial-API Speed on Mac</div>
+        <p class="pillar-sub" data-i18n="p2.sub">+47% MLX &amp; +58% GGUF code-edit decode (102.3 tok/s on 35B+DFlash2), plus 28.9×–313.7× instant KV restore.</p>
+      </div>
+
+      <div class="pillar-cell">
+        <div class="pillar-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+        </div>
+        <div class="pillar-num">0.000000</div>
+        <div class="pillar-title" data-i18n="p3.title">Zero Weight Re-Quantization</div>
+        <p class="pillar-sub" data-i18n="p3.sub">Bit-exact native weights (max_logit_diff = 0). Unlocks Qwen4-35B-QAT-5.2bit on a 32 GB Mac by saving 11.92 GiB.</p>
+      </div>
+    </section>
+
+    <!-- Interactive RAM Tier Benchmarks -->
+    <section id="benchmarks" class="block">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker" data-i18n="bench.kicker">01 / Real-Machine Telemetry</div>
+          <h2 class="section-title" data-i18n="bench.title">Measured across 16 GB to 48 GB laptops</h2>
+        </div>
+        <div class="tier-switcher" role="tablist" aria-label="Select Laptop RAM Tier">
+          <button class="tier-btn active" data-tier="16" type="button">16 GB</button>
+          <button class="tier-btn" data-tier="24" type="button">24 GB</button>
+          <button class="tier-btn" data-tier="32" type="button">32 GB</button>
+          <button class="tier-btn" data-tier="48" type="button">48 GB</button>
+        </div>
+      </div>
+
+      <div class="tier-stage">
+        <div class="bar-compare">
+          <div>
+            <div class="bar-row-head">
+              <span data-i18n="bench.nativeCap">Physical GPU/LLM RAM Ceiling</span>
+              <strong id="tier-native-label">12.0 GB usable (16 GB Mac)</strong>
+            </div>
+            <div class="big-track">
+              <div id="bar-native" class="big-bar native" style="width: 18%;"></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="bar-row-head">
+              <span data-i18n="bench.expandedCap">LocalKVFlash Effective Unified Capacity</span>
+              <strong id="tier-expanded-label">28 – 60 GB (2.3×–5.0×)</strong>
+            </div>
+            <div class="big-track">
+              <div id="bar-expanded" class="big-bar expanded" style="width: 63%;"></div>
+            </div>
+          </div>
+
+          <p id="tier-summary" style="font-size:13.5px; color:var(--fg-secondary); margin-top:4px;">
+            16 × 5K parallel sessions hosted at 2.71 GiB peak RAM (NORMAL pressure); oldest session recalled from NVMe in 0.664 s.
+          </p>
+        </div>
+
+        <div class="tier-metrics">
+          <div class="tier-metric-box">
+            <div class="label" data-i18n="bench.mModel">TESTED MODEL</div>
+            <div id="m-model" class="val">Qwen3-4B (MLX / GGUF)</div>
+            <div id="m-model-sub" class="hint">100% lossless greedy match</div>
+          </div>
+          <div class="tier-metric-box">
+            <div class="label" data-i18n="bench.mSpeed">PEAK DECODE SPEED</div>
+            <div id="m-speed" class="val">118.4 tok/s</div>
+            <div id="m-speed-sub" class="hint">+47% MLX · 110.8 tok/s GGUF (+58%)</div>
+          </div>
+          <div class="tier-metric-box">
+            <div class="label" data-i18n="bench.mRestore">PROMPT RESTORE</div>
+            <div id="m-restore" class="val">28.9× – 73.8×</div>
+            <div id="m-restore-sub" class="hint">0.140 s Agent share · 0.664 s recall</div>
+          </div>
+          <div class="tier-metric-box">
+            <div class="label" data-i18n="bench.mExit">EXIT FOOTPRINT</div>
+            <div class="val">0 B</div>
+            <div class="hint" data-i18n="bench.mExitSub">100% RAM &amp; SSD reclaimed</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="tbl.tier">Machine RAM</th>
+              <th data-i18n="tbl.model">Verified Model (MLX / GGUF)</th>
+              <th data-i18n="tbl.ram">Effective Capacity</th>
+              <th data-i18n="tbl.decode">Accelerated Decode</th>
+              <th data-i18n="tbl.restore">Context Restore</th>
+              <th data-i18n="tbl.exit">On Exit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">16 GB</td>
+              <td class="mono">Qwen3-4B (MLX 4-bit &amp; GGUF Q4)</td>
+              <td class="mono"><strong>28–60 GB</strong> (2.3×–5.0×)</td>
+              <td class="mono"><strong>118.4 tok/s</strong> MLX · <strong>110.8</strong> GGUF</td>
+              <td class="mono">28.9×–73.8×</td>
+              <td class="mono">0 B</td>
+            </tr>
+            <tr>
+              <td class="mono">24 GB</td>
+              <td class="mono">Gemma4-26B-A4B · Qwen3-30B-A3B</td>
+              <td class="mono"><strong>42–66 GB</strong> (2.3×–3.7×)</td>
+              <td class="mono"><strong>81.6 tok/s</strong> (Qwen3-30B)</td>
+              <td class="mono">37.3×–40.2×</td>
+              <td class="mono">0 B</td>
+            </tr>
+            <tr>
+              <td class="mono">32 GB</td>
+              <td class="mono">Qwen4-35B-A3B-QAT-5.2bit</td>
+              <td class="mono"><strong>68–84 GB</strong> (-11.92 GiB RAM)</td>
+              <td class="mono"><strong>102.3 tok/s</strong> (+DFlash2)</td>
+              <td class="mono">33×–313.7×</td>
+              <td class="mono">0 B</td>
+            </tr>
+            <tr>
+              <td class="mono">48 GB</td>
+              <td class="mono">Full-Stack 64K Multi-Agent Pool</td>
+              <td class="mono"><strong>96 GB</strong> (48 GB NVMe Slab)</td>
+              <td class="mono"><strong>102.3–118.4 tok/s</strong></td>
+              <td class="mono">313.7× (64K in 0.63 s)</td>
+              <td class="mono">0 B</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Inspiration & Architecture -->
+    <section id="architecture" class="block">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker" data-i18n="arch.kicker">02 / Inspiration &amp; Core Architecture</div>
+          <h2 class="section-title" data-i18n="arch.title">Storage-compute co-design for personal hardware</h2>
+        </div>
+        <p class="section-note" data-i18n="arch.note">
+          Built on Typer, Rich, MLX-LM, and llama.cpp — bringing cluster-grade NVMe KV-cache engineering to everyday laptops.
+        </p>
+      </div>
+
+      <div class="inspiration-card">
+        <div class="inspiration-left">
+          <h3 data-i18n="insp.title">Direct Inspiration: MiniMax MFlashKV</h3>
+          <p data-i18n="insp.desc">
+            LocalKVFlash's SSD-backed KV-cache architecture is directly inspired by MiniMax's open-source MFlashKV paper (MFlashKV: LLM Model and Storage Infrastructure Co-Design for High-Performance Sparse Attention Serving), re-engineered from data centers down to 16 GB–48 GB personal computers.
+          </p>
+        </div>
+        <div class="link-pills">
+          <a class="link-pill" href="https://github.com/MiniMax-AI/MFlashKV" target="_blank" rel="noopener">MiniMax-AI/MFlashKV ↗</a>
+          <a class="link-pill" href="https://arxiv.org/abs/2612.11484" target="_blank" rel="noopener">arXiv:2612.11484 ↗</a>
+          <a class="link-pill" href="https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf" target="_blank" rel="noopener">Paper PDF ↗</a>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-top">
+            <span class="card-index">MODULE 01</span>
+            <span class="card-icon">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+            </span>
+          </div>
+          <h3 data-i18n="a1.title">4 KiB Direct NVMe Slab</h3>
+          <p data-i18n="a1.desc">Pre-allocated ring-buffer slabs aligned to 4 KiB NVMe sectors with F_NOCACHE (macOS) / O_DIRECT (Linux) to bypass OS page cache double-buffering and eliminate memory bloat.</p>
+          <div class="card-meta"><span>F_NOCACHE · LRU EVICTION</span><span>UP TO 50% FREE SSD</span></div>
+        </div>
+
+        <div class="card">
+          <div class="card-top">
+            <span class="card-index">MODULE 02</span>
+            <span class="card-icon">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            </span>
+          </div>
+          <h3 data-i18n="a2.title">Cold Sparse Table Offload</h3>
+          <p data-i18n="a2.desc">Detects multi-gigabyte cold embedding tables (e.g., per-layer sparse tables) and streams active rows directly from safetensors on demand — reclaiming 11.92 GiB RAM with 0.000000 weight drift.</p>
+          <div class="card-meta"><span>0.000000 LOGIT DIFF</span><span>-11.92 GiB RAM</span></div>
+        </div>
+
+        <div class="card">
+          <div class="card-top">
+            <span class="card-index">MODULE 03</span>
+            <span class="card-icon">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            </span>
+          </div>
+          <h3 data-i18n="a3.title">Radix Prefix &amp; Hybrid State Checkpoints</h3>
+          <p data-i18n="a3.desc">Shares Agent System + Tools prompts across sessions (28.9×–40.2× TTFT speedup) and restores 64K hybrid Linear/SWA/Attention states in 0.63 s instead of 3+ minutes.</p>
+          <div class="card-meta"><span>CROSS-SESSION PREFIX</span><span>UP TO 313.7× RESTORE</span></div>
+        </div>
+
+        <div class="card">
+          <div class="card-top">
+            <span class="card-index">MODULE 04</span>
+            <span class="card-icon">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+            </span>
+          </div>
+          <h3 data-i18n="a4.title">Zero-Footprint On Exit</h3>
+          <p data-i18n="a4.desc">Default ephemeral mode unlinks slab files and SQLite WAL indices instantaneously on exit or crash recovery — returning 100% of RAM and SSD storage (strictly 0 B left behind).</p>
+          <div class="card-meta"><span>EPHEMERAL DEFAULT</span><span>0 B DISK RESIDUE</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6-Tier Open-Source Accelerators -->
+    <section id="accelerators" class="block">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker" data-i18n="acc.kicker">03 / 6-Tier Lossless Speculative Stack</div>
+          <h2 class="section-title" data-i18n="acc.title">Automatic acceleration for Qwen, DeepSeek, MiniMax, GLM, Gemma &amp; Llama</h2>
+        </div>
+        <p class="section-note" data-i18n="acc.note">
+          Every accelerator verifies strictly against target model logits — 100% lossless, auto-selected by SpeculationGovernor, and toggleable live.
+        </p>
+      </div>
+
+      <div class="grid-3">
+        <a class="card" href="https://github.com/z-lab/dflash" target="_blank" rel="noopener">
+          <div class="card-top">
+            <span class="card-index">TIER 01 · BLOCK DIFFUSION</span>
+            <span>↗</span>
+          </div>
+          <h3>DFlash 2 &amp; DFlash v1</h3>
+          <p data-i18n="ac1.desc">Parallel 8–16 token block-diffusion drafting with universal layer tapping and recursive VLM unwrapping (Qwen, Gemma 4, Llama).</p>
+          <div class="card-meta"><span>z-lab/dflash</span><span>UP TO 102.3 t/s (35B)</span></div>
+        </a>
+
+        <a class="card" href="https://github.com/deepseek-ai/DeepSeek-V3" target="_blank" rel="noopener">
+          <div class="card-top">
+            <span class="card-index">TIER 02 · BUILT-IN HEADS</span>
+            <span>↗</span>
+          </div>
+          <h3>Native MTP Probe</h3>
+          <p data-i18n="ac2.desc">Auto-detects built-in Multi-Token Prediction heads inside DeepSeek-V3/R1, GLM-4.5/5, Qwen3-Next, and MiMo with zero extra downloads.</p>
+          <div class="card-meta"><span>Zero Extra Weights</span><span>AUTO-DETECT</span></div>
+        </a>
+
+        <a class="card" href="https://github.com/SafeAILab/EAGLE" target="_blank" rel="noopener">
+          <div class="card-top">
+            <span class="card-index">TIER 03 · FEATURE HEAD</span>
+            <span>↗</span>
+          </div>
+          <h3>EAGLE-3 Accelerator</h3>
+          <p data-i18n="ac3.desc">Multi-layer hidden-feature fusion with compact d2t vocabulary mapping across Llama, Qwen, DeepSeek, and GLM families.</p>
+          <div class="card-meta"><span>SafeAILab/EAGLE</span><span>2–3× HEAD DRAFT</span></div>
+        </a>
+
+        <a class="card" href="https://github.com/ml-explore/mlx-lm" target="_blank" rel="noopener">
+          <div class="card-top">
+            <span class="card-index">TIER 04 · RATIO GUARD</span>
+            <span>↗</span>
+          </div>
+          <h3>Guarded Draft Speculation</h3>
+          <p data-i18n="ac4.desc">Pairs compact same-family draft models with an Active-Parameter Ratio Guard (draft ≤ 25% target active params) to prevent MoE slowdowns.</p>
+          <div class="card-meta"><span>ml-explore/mlx-lm</span><span>AUTO-GUARDED</span></div>
+        </a>
+
+        <a class="card" href="https://github.com/apoorvumang/prompt-lookup-decoding" target="_blank" rel="noopener">
+          <div class="card-top">
+            <span class="card-index">TIER 05 · ZERO VRAM</span>
+            <span>↗</span>
+          </div>
+          <h3>Adaptive N-gram Lookup</h3>
+          <p data-i18n="ac5.desc">Zero-VRAM 4..5-gram prompt lookup on both MLX and llama.cpp GGUF — delivering 118.4 tok/s MLX (+47%) and 110.8 tok/s GGUF (+58%) on code edits.</p>
+          <div class="card-meta"><span>MLX + GGUF · 0 GB RAM</span><span>100% GREEDY EXACT</span></div>
+        </a>
+
+        <a class="card" href="https://github.com/ggml-org/llama.cpp" target="_blank" rel="noopener">
+          <div class="card-top">
+            <span class="card-index">TIER 06 · ALWAYS ON</span>
+            <span>↗</span>
+          </div>
+          <h3>Async GPU Pipeline &amp; Governor</h3>
+          <p data-i18n="ac6.desc">mx.async_eval Metal overlap plus an adaptive cooldown circuit breaker that guarantees non-repetitive chat never regresses.</p>
+          <div class="card-meta"><span>MLX + llama.cpp</span><span>ZERO REGRESSION</span></div>
+        </a>
+      </div>
+    </section>
+
+    <!-- Downloads & Dual Repositories -->
+    <section id="downloads" class="block">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker" data-i18n="dl.kicker">04 / Releases &amp; Monorepo Modules</div>
+          <h2 class="section-title" data-i18n="dl.title">Download v0.2.0 or embed in 3 lines of code</h2>
+        </div>
+        <p class="section-note" data-i18n="dl.note">
+          Every release artifact is built and published on GitHub only after passing the full automated test suite (48 pytest + npm test).
+        </p>
+      </div>
+
+      <div class="dl-grid">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0" target="_blank" rel="noopener">
+          <div class="card-icon">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          </div>
+          <div class="os">macOS Apple Silicon</div>
+          <div class="artifact">LocalKVFlash-0.2.0-macos-arm64.dmg</div>
+          <div class="cta"><span data-i18n="dl.get">Download .dmg</span> <span>↗</span></div>
+        </a>
+
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0" target="_blank" rel="noopener">
+          <div class="card-icon">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/></svg>
+          </div>
+          <div class="os">Windows 10 / 11</div>
+          <div class="artifact">LocalKVFlash-0.2.0-windows.zip</div>
+          <div class="cta"><span data-i18n="dl.getWin">Download .zip</span> <span>↗</span></div>
+        </a>
+
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0" target="_blank" rel="noopener">
+          <div class="card-icon">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          </div>
+          <div class="os">Linux x64 / arm64</div>
+          <div class="artifact">LocalKVFlash-0.2.0-linux.tar.gz</div>
+          <div class="cta"><span data-i18n="dl.getLinux">Download .tar.gz</span> <span>↗</span></div>
+        </a>
+
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0" target="_blank" rel="noopener">
+          <div class="card-icon">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 9.4 7.55 4.24"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/></svg>
+          </div>
+          <div class="os">Python SDK &amp; npm CLI</div>
+          <div class="artifact">localkvflash-0.2.0 (.whl / .tgz)</div>
+          <div class="cta"><span data-i18n="dl.getSdk">SDK Releases</span> <span>↗</span></div>
+        </a>
+      </div>
+
+      <div class="repo-split">
+        <a class="repo-card" href="https://github.com/jfson/LocalKVFlash/tree/main/sdk" target="_blank" rel="noopener">
+          <div class="repo-slug">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+            <span>LocalKVFlash / sdk</span>
+            <span style="margin-left:auto; color:var(--fg-muted);">↗</span>
+          </div>
+          <p style="font-size:13.5px; color:var(--fg-secondary);" data-i18n="repo.sdk">
+            Core Open-Source SDK (Python &amp; TypeScript), FlashKVPool NVMe engine, 6-tier speculative accelerators, OpenAI / Ollama proxy, and headless JSON CLI.
+          </p>
+        </a>
+
+        <a class="repo-card" href="https://github.com/jfson/LocalKVFlash/tree/main/app" target="_blank" rel="noopener">
+          <div class="repo-slug">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+            <span>LocalKVFlash / app</span>
+            <span style="margin-left:auto; color:var(--fg-muted);">↗</span>
+          </div>
+          <p style="font-size:13.5px; color:var(--fg-secondary);" data-i18n="repo.app">
+            Minimalist Apple-style native macOS Apple Silicon app (.dmg) + Windows &amp; Linux desktop launchers, 12 offline languages, live RAM/SSD gauges, and 1-click Agent setup.
+          </p>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="brand" style="font-size:13.5px;">
+        <span class="app-icon-tile" style="width:24px;height:24px;border-radius:6px;" aria-hidden="true">
+          <svg style="width:17px;height:17px;"><use href="#koi-mark"></use></svg>
+        </span>
+        <span>LocalKVFlash · MIT License © Jfson Sun</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/jfson/LocalKVFlash" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/jfson/LocalKVFlash/tree/main/sdk" target="_blank" rel="noopener">SDK &amp; CLI</a>
+        <a href="https://github.com/jfson/LocalKVFlash/tree/main/app" target="_blank" rel="noopener">Desktop App</a>
+        <a href="https://github.com/jfson/LocalKVFlash/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/MiniMax-AI/MFlashKV" target="_blank" rel="noopener">MiniMax MFlashKV</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const TIERS = {
+      16: {
+        nativePct: 18,
+        expandedPct: 62,
+        nativeEn: "12.0 GB usable (16 GB Mac)",
+        nativeZh: "12.0 GB 可用（16 GB Mac）",
+        expandedEn: "28 – 60 GB (2.3×–5.0×)",
+        expandedZh: "28 – 60 GB（2.3×–5.0× 扩容）",
+        summaryEn: "16 × 5K parallel sessions hosted at 2.71 GiB peak RAM (NORMAL pressure); oldest session recalled from NVMe in 0.664 s.",
+        summaryZh: "16 个 5K 并发长对话全程仅占 2.71 GiB 峰值内存（NORMAL 无压力），最旧会话 0.664 秒从 SSD 秒级唤醒。",
+        model: "Qwen3-4B (MLX / GGUF)",
+        modelSubEn: "100% lossless greedy match",
+        modelSubZh: "100% 无损贪心一致",
+        speed: "118.4 tok/s",
+        speedSubEn: "+47% MLX · 110.8 tok/s GGUF (+58%)",
+        speedSubZh: "MLX +47% · GGUF 110.8 tok/s (+58%)",
+        restore: "28.9× – 73.8×",
+        restoreSubEn: "0.140 s Agent share · 0.664 s recall",
+        restoreSubZh: "Agent 共享 0.140 秒 · 8K 恢复 73.8×"
+      },
+      24: {
+        nativePct: 26,
+        expandedPct: 70,
+        nativeEn: "18.0 GB usable (24 GB Mac)",
+        nativeZh: "18.0 GB 可用（24 GB Mac）",
+        expandedEn: "42 – 66 GB (2.3×–3.7×)",
+        expandedZh: "42 – 66 GB（2.3×–3.7× 扩容）",
+        summaryEn: "Gemma4-26B runs 10 × 5K parallel sessions with only +0.47 GiB KV growth (13.95 GiB peak); Qwen3-30B reaches 81.6 tok/s.",
+        summaryZh: "26B 模型承载 10 个 5K 并发会话仅多耗 0.47 GiB 内存（峰值 13.95 GiB）；Qwen3-30B 代码加速达 81.6 tok/s。",
+        model: "Gemma4-26B · Qwen3-30B",
+        modelSubEn: "Active-param guard protects MoE",
+        modelSubZh: "激活参数比护栏保护 MoE 模型",
+        speed: "81.6 tok/s",
+        speedSubEn: "+28% lossless code-edit decode",
+        speedSubZh: "代码编辑无损提速 +28%",
+        restore: "37.3× – 40.2×",
+        restoreSubEn: "0.218 s cross-session Agent share",
+        restoreSubZh: "Agent 跨会话共享仅 0.218 秒"
+      },
+      32: {
+        nativePct: 35,
+        expandedPct: 86,
+        nativeEn: "24.0 GB usable (32 GB Mac)",
+        nativeZh: "24.0 GB 可用（32 GB Mac）",
+        expandedEn: "68 – 84 GB (2.8×–3.5×)",
+        expandedZh: "68 – 84 GB（2.8×–3.5× 扩容）",
+        summaryEn: "Unlocks Qwen4-35B-A3B-QAT-5.2bit natively (33.90 GiB → 21.98 GiB, saving 11.92 GiB) with 0.000000 weight drift and DFlash2 up to 102.3 tok/s.",
+        summaryZh: "直接越级解锁 Qwen4-35B-QAT-5.2bit（33.90 GiB → 21.98 GiB，立省 11.92 GiB），0 精度损耗，叠加 DFlash2 峰值 102.3 tok/s。",
+        model: "Qwen4-35B-QAT-5.2bit",
+        modelSubEn: "Zero weight re-quantization (0.000000)",
+        modelSubZh: "零二次压缩权重（0.000000 误差）",
+        speed: "102.3 tok/s",
+        speedSubEn: "Peak with DFlash2 block diffusion",
+        speedSubZh: "叠加 DFlash2 块扩散投机峰值",
+        restore: "33× – 313.7×",
+        restoreSubEn: "64K context restored in 0.63 s",
+        restoreSubZh: "64K 超长上下文 0.63 秒唤醒"
+      },
+      48: {
+        nativePct: 50,
+        expandedPct: 100,
+        nativeEn: "36.0 GB usable (48 GB Mac)",
+        nativeZh: "36.0 GB 可用（48 GB Mac）",
+        expandedEn: "96 GB (48 GB NVMe Slab)",
+        expandedZh: "96 GB（自动配额 48 GB NVMe 池）",
+        summaryEn: "Runs massive 64K multi-agent context pools across Cursor, Claude Code & local tools simultaneously while leaving headroom for Xcode & Chrome.",
+        summaryZh: "轻松支撑 Cursor / Claude Code 等多 Agent 64K 并发池，同时为 Xcode、浏览器等日常软件留出充足空闲内存。",
+        model: "Full Multi-Agent Stack",
+        modelSubEn: "35B + DFlash2 + 64K Radix Pool",
+        modelSubZh: "35B + DFlash2 + 64K 前缀池",
+        speed: "102.3–118.4 tok/s",
+        speedSubEn: "Near commercial API latency",
+        speedSubZh: "接近商业 API 极速体验",
+        restore: "313.7×",
+        restoreSubEn: "64K cold prefill 199 s → 0.63 s",
+        restoreSubZh: "64K 首字等待 199 秒 → 0.63 秒"
+      }
+    };
+
+    const I18N = {
+      en: {
+        "nav.bench": "Benchmarks",
+        "nav.arch": "Architecture",
+        "nav.accel": "Accelerators",
+        "nav.dl": "Downloads",
+        "hero.eyebrow": "Inspired by MiniMax MFlashKV · MIT Open Source",
+        "hero.h1": "Up to 120 tok/s. Unified RAM beyond physical limits.",
+        "hero.speed": "Run local LLMs on your Mac/PC at up to <strong>120 tok/s</strong> (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.",
+        "hero.desc": "Break low-memory limits without re-quantizing weights. LocalKVFlash combines 4 KiB NVMe SSD KV-cache paging, cold sparse-table offload, and a 6-tier lossless speculative engine — leaving strictly 0 B on disk when you quit.",
+        "hero.ctaApp": "Download Desktop App",
+        "hero.ctaSdk": "SDK & CLI on GitHub ↗",
+        "hero.copy": "Copy",
+        "hero.copied": "Copied ✓",
+        "p1.title": "Effective Unified RAM Expansion",
+        "p1.sub": "Turn 16 GB into 28–60 GB effective capacity and 32 GB into 68–84 GB — releasing 100% back to 0 B on exit.",
+        "p2.title": "Near-Commercial-API Speed on Mac",
+        "p2.sub": "+47% MLX & +58% GGUF code-edit decode (102.3 tok/s on 35B+DFlash2), plus 28.9×–313.7× instant KV restore.",
+        "p3.title": "Zero Weight Re-Quantization",
+        "p3.sub": "Bit-exact native weights (max_logit_diff = 0). Unlocks Qwen4-35B-QAT-5.2bit on a 32 GB Mac by saving 11.92 GiB.",
+        "bench.kicker": "01 / Real-Machine Telemetry",
+        "bench.title": "Measured across 16 GB to 48 GB laptops",
+        "bench.nativeCap": "Physical GPU/LLM RAM Ceiling",
+        "bench.expandedCap": "LocalKVFlash Effective Unified Capacity",
+        "bench.mModel": "TESTED MODEL",
+        "bench.mSpeed": "PEAK DECODE SPEED",
+        "bench.mRestore": "PROMPT RESTORE",
+        "bench.mExit": "EXIT FOOTPRINT",
+        "bench.mExitSub": "100% RAM & SSD reclaimed",
+        "tbl.tier": "Machine RAM",
+        "tbl.model": "Verified Model (MLX / GGUF)",
+        "tbl.ram": "Effective Capacity",
+        "tbl.decode": "Accelerated Decode",
+        "tbl.restore": "Context Restore",
+        "tbl.exit": "On Exit",
+        "arch.kicker": "02 / Inspiration & Core Architecture",
+        "arch.title": "Storage-compute co-design for personal hardware",
+        "arch.note": "Built on Typer, Rich, MLX-LM, and llama.cpp — bringing cluster-grade NVMe KV-cache engineering to everyday laptops.",
+        "insp.title": "Direct Inspiration: MiniMax MFlashKV",
+        "insp.desc": "LocalKVFlash's SSD-backed KV-cache architecture is directly inspired by MiniMax's open-source MFlashKV paper (MFlashKV: LLM Model and Storage Infrastructure Co-Design for High-Performance Sparse Attention Serving), re-engineered from data centers down to 16 GB–48 GB personal computers.",
+        "a1.title": "4 KiB Direct NVMe Slab",
+        "a1.desc": "Pre-allocated ring-buffer slabs aligned to 4 KiB NVMe sectors with F_NOCACHE (macOS) / O_DIRECT (Linux) to bypass OS page cache double-buffering and eliminate memory bloat.",
+        "a2.title": "Cold Sparse Table Offload",
+        "a2.desc": "Detects multi-gigabyte cold embedding tables (e.g., per-layer sparse tables) and streams active rows directly from safetensors on demand — reclaiming 11.92 GiB RAM with 0.000000 weight drift.",
+        "a3.title": "Radix Prefix & Hybrid State Checkpoints",
+        "a3.desc": "Shares Agent System + Tools prompts across sessions (28.9×–40.2× TTFT speedup) and restores 64K hybrid Linear/SWA/Attention states in 0.63 s instead of 3+ minutes.",
+        "a4.title": "Zero-Footprint On Exit",
+        "a4.desc": "Default ephemeral mode unlinks slab files and SQLite WAL indices instantaneously on exit or crash recovery — returning 100% of RAM and SSD storage (strictly 0 B left behind).",
+        "acc.kicker": "03 / 6-Tier Lossless Speculative Stack",
+        "acc.title": "Automatic acceleration for Qwen, DeepSeek, MiniMax, GLM, Gemma & Llama",
+        "acc.note": "Every accelerator verifies strictly against target model logits — 100% lossless, auto-selected by SpeculationGovernor, and toggleable live.",
+        "ac1.desc": "Parallel 8–16 token block-diffusion drafting with universal layer tapping and recursive VLM unwrapping (Qwen, Gemma 4, Llama).",
+        "ac2.desc": "Auto-detects built-in Multi-Token Prediction heads inside DeepSeek-V3/R1, GLM-4.5/5, Qwen3-Next, and MiMo with zero extra downloads.",
+        "ac3.desc": "Multi-layer hidden-feature fusion with compact d2t vocabulary mapping across Llama, Qwen, DeepSeek, and GLM families.",
+        "ac4.desc": "Pairs compact same-family draft models with an Active-Parameter Ratio Guard (draft ≤ 25% target active params) to prevent MoE slowdowns.",
+        "ac5.desc": "Zero-VRAM 4..5-gram prompt lookup on both MLX and llama.cpp GGUF — delivering 118.4 tok/s MLX (+47%) and 110.8 tok/s GGUF (+58%) on code edits.",
+        "ac6.desc": "mx.async_eval Metal overlap plus an adaptive cooldown circuit breaker that guarantees non-repetitive chat never regresses.",
+        "dl.kicker": "04 / Releases & Monorepo Modules",
+        "dl.title": "Download v0.2.0 or embed in 3 lines of code",
+        "dl.note": "Every release artifact is built and published on GitHub only after passing the full automated test suite (48 pytest + npm test).",
+        "dl.get": "Download .dmg",
+        "dl.getWin": "Download .zip",
+        "dl.getLinux": "Download .tar.gz",
+        "dl.getSdk": "SDK Releases",
+        "repo.sdk": "Core Open-Source SDK (Python & TypeScript), FlashKVPool NVMe engine, 6-tier speculative accelerators, OpenAI / Ollama proxy, and headless JSON CLI.",
+        "repo.app": "Minimalist Apple-style native macOS Apple Silicon app (.dmg) + Windows & Linux desktop launchers, 12 offline languages, live RAM/SSD gauges, and 1-click Agent setup."
+      },
+      zh: {
+        "nav.bench": "性能实测",
+        "nav.arch": "实现原理",
+        "nav.accel": "加速引擎",
+        "nav.dl": "版本下载",
+        "hero.eyebrow": "灵感源自 MiniMax MFlashKV · MIT 开源协议",
+        "hero.h1": "本地部署可达 120 tok/s，统一内存突破运存上限。",
+        "hero.speed": "为你的 Mac/PC 部署本地模型提速可达 <strong>120 tok/s</strong>（比肩商业 API），让可用统一内存突破物理运存上限！",
+        "hero.desc": "不二次压缩模型权重，彻底打破低内存笔记本的本地大模型上限。LocalKVFlash 融合 4 KiB NVMe 分页、稀疏冷表卸载与 6 层无损投机加速，软件退出瞬间 0 B 零残留。",
+        "hero.ctaApp": "下载桌面客户端",
+        "hero.ctaSdk": "前往 GitHub SDK ↗",
+        "hero.copy": "复制",
+        "hero.copied": "已复制 ✓",
+        "p1.title": "统一内存等效扩容",
+        "p1.sub": "16 GB 笔记本等效扩展至 28–60 GB，32 GB 扩展至 68–84 GB，关闭软件即刻 100% 归还（0 B 残留）。",
+        "p2.title": "Mac 跑出近商业 API 速度",
+        "p2.sub": "代码编辑生成 118.4 tok/s（MLX +47%）/ 110.8 tok/s（GGUF +58%）/ 35B+DFlash2 102.3 tok/s，上下文 313.7× 秒级恢复。",
+        "p3.title": "零二次压缩模型权重",
+        "p3.sub": "比特级原样精度（max_logit_diff = 0.000000），32 GB Mac 立省 11.92 GiB 内存直接解锁 Qwen4-35B-QAT-5.2bit。",
+        "bench.kicker": "01 / 真机实测遥测",
+        "bench.title": "覆盖 16 GB 至 48 GB 笔记本实测数据",
+        "bench.nativeCap": "原生可用 GPU / 模型内存上限",
+        "bench.expandedCap": "LocalKVFlash 等效统一内存容量",
+        "bench.mModel": "实测代表模型",
+        "bench.mSpeed": "加速峰值速度",
+        "bench.mRestore": "上下文恢复提速",
+        "bench.mExit": "退出磁盘残留",
+        "bench.mExitSub": "内存与 SSD 100% 归还系统",
+        "tbl.tier": "电脑内存档位",
+        "tbl.model": "实测模型（MLX / GGUF）",
+        "tbl.ram": "等效统一内存",
+        "tbl.decode": "投机加速生成速度",
+        "tbl.restore": "长上下文恢复",
+        "tbl.exit": "退出残留",
+        "arch.kicker": "02 / 灵感来源与核心原理",
+        "arch.title": "将集群级存算协同带给每一台个人电脑",
+        "arch.note": "基于 Typer、Rich、MLX-LM 与 llama.cpp 构建，无需重下模型即可直接接管本机开源模型库。",
+        "insp.title": "核心灵感来源：MiniMax MFlashKV",
+        "insp.desc": "LocalKVFlash 的 NVMe SSD 协同 KV-Cache 架构直接受启发于 MiniMax 开源的 MFlashKV 论文（MFlashKV: LLM Model and Storage Infrastructure Co-Design for High-Performance Sparse Attention Serving），将其下沉重构为 16 GB–48 GB 个人电脑开箱即用的轻量基础设施。",
+        "a1.title": "4 KiB 直通 NVMe 分页池",
+        "a1.desc": "按 4 KiB 扇区对齐预分配环状 Slab 文件，macOS 启用 F_NOCACHE / Linux 启用 O_DIRECT 绕过系统页缓存，杜绝内存双倍占用。",
+        "a2.title": "超大冷表无损按需卸载",
+        "a2.desc": "自动探测数十 GB 级稀疏冷查表并直接从 safetensors 按需流式读取，为 35B 模型净省 11.92 GiB 内存且精度误差严格为 0.000000。",
+        "a3.title": "Radix 前缀树与混合状态断点",
+        "a3.desc": "自动跨会话共享 Agent 的 System + Tools 提示词（提速 28.9×–40.2×），64K 混合架构长对话 0.63 秒原地复活。",
+        "a4.title": "退出 0 字节零残留",
+        "a4.desc": "默认采用 Ephemeral 临时池，软件进程退出或异常恢复时自动清除全部 Slab 与 SQLite WAL 索引，完全不影响电脑日常使用。",
+        "acc.kicker": "03 / 6 层无损开源投机加速引擎",
+        "acc.title": "自动适配 Qwen、DeepSeek、MiniMax、GLM、Gemma 与 Llama",
+        "acc.note": "每一层均经目标模型严格校验，100% 无损输出，由 SpeculationGovernor 自动匹配并在顶部支持一键实时开关。",
+        "ac1.desc": "8–16 token 并行块扩散草稿，通用层探针并自动兼容多模态 VLM 嵌套结构（Qwen / Gemma 4 / Llama）。",
+        "ac2.desc": "自动探测 DeepSeek-V3/R1、GLM-4.5/5、Qwen3-Next、MiMo 内置多 Token 预测头，无需额外下载草稿模型。",
+        "ac3.desc": "多层隐藏特征融合与紧凑 d2t 词表映射，跨家族加速主流开源大模型。",
+        "ac4.desc": "同家族小草稿模型自动配对，内置激活参数比护栏（草稿 ≤ 主模型激活参数 25%）杜绝 MoE 减速。",
+        "ac5.desc": "0 额外显存的自适应 4..5-gram 提示词查表，全面覆盖 MLX（118.4 tok/s，+47%）与 GGUF（110.8 tok/s，+58%）。",
+        "ac6.desc": "Metal 异步流水线（mx.async_eval）叠加自适应冷却熔断器，确保非重复闲聊零回退。",
+        "dl.kicker": "04 / Release 发行版与仓库模块",
+        "dl.title": "下载 v0.2.0 桌面端或 3 行代码嵌入 SDK",
+        "dl.note": "所有发行包均在 48 项 pytest 与 npm test 全量自动化验证通过后构建发布至 GitHub Releases。",
+        "dl.get": "下载 .dmg",
+        "dl.getWin": "下载 .zip",
+        "dl.getLinux": "下载 .tar.gz",
+        "dl.getSdk": "SDK 发行版",
+        "repo.sdk": "核心开源 SDK（Python & TypeScript）、FlashKVPool NVMe 引擎、6 层投机加速器、OpenAI / Ollama 代理与无头 JSON CLI。",
+        "repo.app": "苹果极简风原生 macOS Apple Silicon 客户端（.dmg）+ Windows / Linux 桌面启动器，内置 12 国语言、实时监控与一键接入 Agent。"
+      }
+    };
+
+    let currentLang = "en";
+    let currentTier = "16";
+
+    function renderTier(tierKey) {
+      currentTier = String(tierKey);
+      const t = TIERS[currentTier];
+      const zh = currentLang === "zh";
+      document.querySelectorAll(".tier-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.tier === currentTier);
+      });
+      document.getElementById("bar-native").style.width = t.nativePct + "%";
+      document.getElementById("bar-expanded").style.width = t.expandedPct + "%";
+      document.getElementById("tier-native-label").textContent = zh ? t.nativeZh : t.nativeEn;
+      document.getElementById("tier-expanded-label").textContent = zh ? t.expandedZh : t.expandedEn;
+      document.getElementById("tier-summary").textContent = zh ? t.summaryZh : t.summaryEn;
+      document.getElementById("m-model").textContent = t.model;
+      document.getElementById("m-model-sub").textContent = zh ? t.modelSubZh : t.modelSubEn;
+      document.getElementById("m-speed").textContent = t.speed;
+      document.getElementById("m-speed-sub").textContent = zh ? t.speedSubZh : t.speedSubEn;
+      document.getElementById("m-restore").textContent = t.restore;
+      document.getElementById("m-restore-sub").textContent = zh ? t.restoreSubZh : t.restoreSubEn;
+    }
+
+    function applyLang(lang) {
+      currentLang = lang;
+      const dict = I18N[lang];
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+      document.getElementById("lang-toggle").textContent = lang === "zh" ? "EN" : "中文";
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        const key = el.getAttribute("data-i18n");
+        if (dict[key]) el.textContent = dict[key];
+      });
+      document.querySelectorAll("[data-i18n-html]").forEach(el => {
+        const key = el.getAttribute("data-i18n-html");
+        if (dict[key]) el.innerHTML = dict[key];
+      });
+      renderTier(currentTier);
+    }
+
+    document.querySelectorAll(".tier-btn").forEach(btn => {
+      btn.addEventListener("click", () => renderTier(btn.dataset.tier));
+    });
+
+    document.querySelectorAll(".cmd-tab").forEach(tab => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll(".cmd-tab").forEach(t => t.classList.remove("active"));
+        tab.classList.add("active");
+        document.getElementById("cmd-text").textContent = tab.dataset.cmd;
+      });
+    });
+
+    document.getElementById("copy-cmd").addEventListener("click", async () => {
+      const cmd = document.getElementById("cmd-text").textContent;
+      try { await navigator.clipboard.writeText(cmd); } catch {}
+      const label = document.getElementById("copy-label");
+      label.textContent = I18N[currentLang]["hero.copied"];
+      setTimeout(() => { label.textContent = I18N[currentLang]["hero.copy"]; }, 1500);
+    });
+
+    document.getElementById("lang-toggle").addEventListener("click", () => {
+      applyLang(currentLang === "en" ? "zh" : "en");
+    });
+
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+      const root = document.documentElement;
+      const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+    });
+
+    applyLang("en");
+  </script>
+</body>
+</html>

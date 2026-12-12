@@ -1,0 +1,82 @@
+name: Release SDK, CLI & Desktop App (macOS / Windows / Linux)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  id-token: write
+  contents: write
+
+jobs:
+  build-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build Python wheel & sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --outdir release-sdk .
+      - name: Pack npm tarball
+        working-directory: sdk/js
+        run: npm pack --pack-destination ../../release-sdk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-artifacts
+          path: release-sdk/*
+
+  build-macos-dmg:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build LocalKVFlash.app & DMG
+        run: |
+          python3 -m venv sdk/.venv
+          sdk/.venv/bin/pip install --upgrade pip
+          sdk/.venv/bin/pip install -e .
+          sdk/.venv/bin/python app/macos/build_macos_app.py
+          TAG="${GITHUB_REF_NAME#v}"
+          bash app/macos/build_dmg.sh /Applications/LocalKVFlash.app "dist/LocalKVFlash-${TAG}-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/*.dmg
+
+  build-win-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package Windows & Linux desktop bundles
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          (cd app/windows && zip -r "../../dist/LocalKVFlash-${TAG}-windows.zip" .)
+          tar -czf "dist/LocalKVFlash-${TAG}-linux.tar.gz" -C app/linux .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-linux-bundles
+          path: dist/*
+
+  publish-release:
+    needs: [build-sdk, build-macos-dmg, build-win-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

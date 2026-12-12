@@ -1,0 +1,82 @@
+name: Cross-Platform CI (macOS + Linux + Windows)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  python-sdk-and-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install LocalKVFlash SDK + dev deps
+        run: |
+          python -m pip install --upgrade pip build
+          python -m pip install -e ".[dev]"
+      - name: Run unit tests (core, API, config, radix, slab, runtime, top10)
+        run: |
+          pytest -v -k "not test_accelerators_full"
+      - name: Verify Python sdist & wheel build
+        run: |
+          python -m build --outdir dist .
+      - name: Verify CLI version, doctor, models, disks (--json)
+        run: |
+          lkvf version --json
+          lkvf doctor --json
+          lkvf models --local --json
+          lkvf disks --json
+      - name: Smoke-test live HTTP server (/health & / WebUI)
+        shell: python
+        run: |
+          import subprocess, sys, time, urllib.request, json
+          proc = subprocess.Popen([sys.executable, "-m", "localkvflash.cli", "run", "--host", "127.0.0.1", "--port", "18123", "--empty"])
+          try:
+              ok = False
+              for _ in range(40):
+                  try:
+                      with urllib.request.urlopen("http://127.0.0.1:18123/health", timeout=2) as r:
+                          data = json.loads(r.read().decode("utf-8"))
+                          assert data["status"] == "ok", data
+                          ok = True
+                          break
+                  except Exception:
+                      time.sleep(0.5)
+              assert ok, "Server failed to become healthy"
+              with urllib.request.urlopen("http://127.0.0.1:18123/", timeout=2) as r:
+                  html = r.read().decode("utf-8")
+                  assert "LocalKVFlash" in html, "WebUI did not render"
+              print("HTTP /health & / WebUI smoke test PASSED!")
+          finally:
+              proc.terminate()
+              proc.wait(timeout=10)
+      - name: Run npm SDK tests & end-to-end CLI wrapper check
+        working-directory: sdk/js
+        run: |
+          npm test
+          node ./bin/lkvf.mjs --npm-version
+          node ./bin/lkvf.mjs version --json
+          node ./bin/lkvf.mjs doctor --json
+          npm pack --dry-run
+      - name: Validate Linux installer script syntax
+        if: runner.os == 'Linux'
+        run: bash -n app/linux/install_linux.sh
+      - name: Validate Windows PowerShell launcher syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "app/windows/launch_localkvflash.ps1"), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-Table; exit 1 }
+          Write-Host "PowerShell launcher syntax OK!"

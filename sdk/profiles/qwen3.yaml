@@ -1,0 +1,8 @@
+name: qwen3
+description: Qwen3 dense and MoE standard GQA architectures
+match:
+  model_types: ["qwen3", "qwen3_moe"]
+cache_policy:
+  block_tokens: 256
+  state_checkpoint_policy: none
+  quantize_kv: true

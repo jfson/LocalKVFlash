@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Node / npm
+node_modules/
+*.tgz
+
+# macOS & OS
+.DS_Store
+*.dmg
+*.icns
+
+# Runtime & Local Cache
+*.slab
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*

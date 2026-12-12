@@ -1,0 +1,9 @@
+name: gemma4
+description: Gemma 4 hybrid sliding-window (SWA) + full attention architecture
+match:
+  model_types: ["gemma4", "gemma4_text", "gemma4_unified"]
+cache_policy:
+  block_tokens: 256
+  state_checkpoint_policy: semantic
+  state_guard_interval: 16384
+  quantize_kv: true

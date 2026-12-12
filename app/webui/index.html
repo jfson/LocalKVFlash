@@ -1,0 +1,1784 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LocalKVFlash</title>
+<style>
+  :root {
+    --bg: #f5f5f7;
+    --bg-grad: radial-gradient(circle at 30% -10%, #ffffff 0%, #f5f5f7 62%);
+    --bar: rgba(255, 255, 255, 0.84);
+    --card: rgba(255, 255, 255, 0.92);
+    --solid: #ffffff;
+    --elev: #ffffff;
+    --surface-subtle: rgba(0, 0, 0, 0.04);
+    --surface-hover: rgba(0, 0, 0, 0.075);
+    --track-bg: rgba(0, 0, 0, 0.08);
+    --input-bg: #f5f5f7;
+    --log-bg: #f7f7fa;
+    --log-text: #2c2c2e;
+    --border: rgba(0, 0, 0, 0.085);
+    --border-strong: rgba(0, 0, 0, 0.14);
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --blue: #007aff;
+    --green: #28cd41;
+    --orange: #ff9500;
+    --red: #ff3b30;
+    --agent-bg: rgba(0, 122, 255, 0.09);
+    --agent-border: rgba(0, 122, 255, 0.26);
+    --agent-text: #0066d6;
+    --banner-bg: rgba(0, 122, 255, 0.075);
+    --banner-text: #0a4b94;
+    --backdrop: rgba(0, 0, 0, 0.28);
+    --sheet-shadow: 0 24px 64px rgba(0, 0, 0, 0.18);
+    --seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    --toast-bg: rgba(29, 29, 31, 0.92);
+    --toast-text: #ffffff;
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1014;
+    --bg-grad: radial-gradient(circle at 30% -10%, #191c29 0%, #0f1014 55%);
+    --bar: rgba(24, 25, 31, 0.78);
+    --card: rgba(28, 29, 36, 0.76);
+    --solid: #1c1d24;
+    --elev: #262730;
+    --surface-subtle: rgba(255, 255, 255, 0.06);
+    --surface-hover: rgba(255, 255, 255, 0.11);
+    --track-bg: rgba(255, 255, 255, 0.09);
+    --input-bg: #121319;
+    --log-bg: rgba(0, 0, 0, 0.25);
+    --log-text: #c8d1e0;
+    --border: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #f5f5f7;
+    --muted: #8e8e93;
+    --blue: #0a84ff;
+    --green: #30d158;
+    --orange: #ff9f0a;
+    --red: #ff453a;
+    --agent-bg: rgba(10, 132, 255, 0.14);
+    --agent-border: rgba(10, 132, 255, 0.34);
+    --agent-text: #7cc0ff;
+    --banner-bg: rgba(10, 132, 255, 0.10);
+    --banner-text: #d6e9ff;
+    --backdrop: rgba(0, 0, 0, 0.56);
+    --sheet-shadow: 0 28px 70px rgba(0, 0, 0, 0.62);
+    --seg-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --toast-bg: rgba(36, 37, 46, 0.96);
+    --toast-text: #f5f5f7;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", sans-serif;
+    background: var(--bg-grad);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+
+  /* Apple Translucent Toolbar */
+  header {
+    height: 54px;
+    padding: 0 18px;
+    background: var(--bar);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; }
+  .logo { font-weight: 600; font-size: 14.5px; letter-spacing: -0.01em; white-space: nowrap; }
+  .ver-badge {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 7px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .model-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 5px 10px 5px 12px;
+    max-width: min(360px, 44vw);
+    min-width: 0;
+    flex: 0 1 auto;
+    cursor: pointer;
+    color: var(--text);
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .model-pill:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  #model-badge {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 0 1 auto;
+  }
+  .accel-tag {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--blue);
+    background: var(--agent-bg);
+    padding: 1px 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot.ok { background: var(--green); }
+  .dot.warn { background: var(--orange); }
+  .dot.crit { background: var(--red); }
+
+  /* Full-width RAM & SSD Monitor Row at top of main content */
+  .meters-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 13px 18px;
+    display: grid;
+    grid-template-columns: 1fr 1px 1fr;
+    align-items: center;
+    gap: 18px;
+  }
+  @media (max-width: 680px) {
+    .meters-card { grid-template-columns: 1fr; gap: 12px; }
+    .meters-card .sep { display: none; }
+  }
+  .meter { display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; }
+  .meter-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .meter-left { display: flex; align-items: center; gap: 6px; }
+  .meter-right { display: flex; align-items: center; gap: 6px; }
+  .meter .lbl { color: var(--muted); font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; }
+  .meter .val { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .meter .sub { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .track { width: 100%; height: 7px; background: var(--track-bg); border-radius: 99px; overflow: hidden; }
+  .fill { height: 100%; border-radius: 99px; transition: width 0.35s ease; }
+  .fill.ram { background: var(--green); }
+  .fill.ssd { background: var(--blue); }
+  .sep { width: 1px; height: 34px; background: var(--border-strong); }
+  .edit-icon {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 12px;
+    padding: 2px 4px;
+    border-radius: 5px;
+    line-height: 1;
+    transition: color 0.15s, background 0.15s;
+  }
+  .edit-icon:hover { color: var(--text); background: var(--surface-hover); }
+  .ssd-edit-box { display: inline-flex; align-items: center; gap: 4px; }
+  .ssd-edit-box input {
+    width: 68px; background: var(--input-bg); color: var(--text);
+    border: 1px solid var(--blue); border-radius: 6px; padding: 2px 6px; font-size: 11.5px; outline: none;
+  }
+  .ssd-edit-box button {
+    border: none; background: var(--blue); color: #fff; border-radius: 5px; padding: 2px 6px; font-size: 11px; cursor: pointer;
+  }
+
+  /* Right Minimal Controls */
+  .controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .btn, select.lang-sel {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text);
+    border-radius: 9px;
+    padding: 6px 11px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+    white-space: nowrap;
+  }
+  .btn:hover, select.lang-sel:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .btn.primary { background: var(--blue); border-color: transparent; color: #fff; }
+  .btn.primary:hover { filter: brightness(1.06); background: var(--blue); }
+  .btn.agent-btn {
+    background: var(--agent-bg);
+    border-color: var(--agent-border);
+    color: var(--agent-text);
+  }
+  .btn.agent-btn:hover {
+    background: var(--blue);
+    border-color: transparent;
+    color: #fff;
+  }
+
+  /* Centered LM Studio-Style Runtime Console */
+  main {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px 24px 28px;
+  }
+  .container {
+    max-width: 920px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* Proxy Endpoint & Quick Actions Bar */
+  .runtime-bar {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 13px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .ep-group { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12.5px; }
+  .ep-item { display: flex; align-items: center; gap: 6px; }
+  .ep-item .k { color: var(--muted); }
+  .ep-item code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    background: var(--surface-subtle);
+    padding: 3px 8px;
+    border-radius: 6px;
+    color: var(--text);
+  }
+  .ep-actions { display: flex; align-items: center; gap: 8px; }
+
+  /* Main Runner Box (KV Cache Pool + Live Proxy Log) */
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .panel-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .panel-head h2 { font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
+  .panel-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; display: flex; gap: 14px; align-items: center; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th {
+    text-align: left;
+    padding: 9px 16px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    border-bottom: 1px solid var(--border);
+  }
+  td {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+  }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: var(--surface-subtle); }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
+  .pill {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+  .pill.ram { background: rgba(48, 209, 88, 0.14); color: var(--green); }
+  .pill.ssd { background: rgba(10, 132, 255, 0.15); color: var(--blue); }
+  .pill.pin { background: rgba(255, 159, 10, 0.15); color: var(--orange); }
+  .empty-row { text-align: center; color: var(--muted); padding: 26px 16px; font-size: 13px; }
+
+  /* Live Runtime Console Log (LM Studio style — generous vertical room) */
+  .log-box {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.75;
+    padding: 14px 16px;
+    min-height: 260px;
+    max-height: 460px;
+    overflow-y: auto;
+    background: var(--log-bg);
+    color: var(--log-text);
+  }
+  .log-line { display: flex; gap: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .log-ts { color: var(--muted); }
+  .log-src { font-weight: 600; }
+  .log-src.SSD { color: var(--blue); }
+  .log-src.RAM { color: var(--green); }
+  .log-src.MISS { color: var(--orange); }
+
+  /* Apple Settings Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--backdrop);
+    backdrop-filter: blur(8px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 60;
+  }
+  .modal-backdrop.open { display: flex; }
+  .sheet {
+    width: min(560px, 92vw);
+    max-height: 82vh;
+    background: var(--solid);
+    border: 1px solid var(--border-strong);
+    border-radius: 18px;
+    box-shadow: var(--sheet-shadow);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .sheet-head { padding: 15px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .sheet-head h3 { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .close-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .close-btn:hover { background: var(--surface-hover); color: var(--text); border-color: var(--border-strong); }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--surface-subtle); border-radius: 9px; padding: 3px; margin: 12px 18px 4px; }
+  .seg button { border: none; background: transparent; color: var(--muted); padding: 6px; border-radius: 7px; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+  .seg button.active { background: var(--elev); color: var(--text); box-shadow: var(--seg-active-shadow); }
+  .theme-seg {
+    display: inline-grid;
+    grid-template-columns: 1fr 1fr;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .theme-seg button {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s, color 0.15s;
+  }
+  .theme-seg button.active {
+    background: var(--elev);
+    color: var(--text);
+    box-shadow: var(--seg-active-shadow);
+  }
+  .sheet-body { flex: 1; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .group { background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .row { padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; border-bottom: 1px solid var(--border); }
+  .row:last-child { border-bottom: none; }
+  .row small { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .row input[type="text"], .row input[type="number"], .row select {
+    background: var(--input-bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 5px 9px; font-size: 12.5px; width: 170px;
+  }
+  .row input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--blue); }
+  .row-stack { flex-direction: column; align-items: stretch; gap: 9px; }
+  .row-stack-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .quota-slider-wrap { display: flex; align-items: center; gap: 10px; }
+  .quota-slider-wrap input[type="range"] { flex: 1; accent-color: var(--blue); cursor: pointer; height: 4px; }
+  .quota-presets { display: flex; align-items: center; gap: 5px; }
+  .chip-btn {
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--muted);
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .chip-btn:hover { background: var(--surface-hover); color: var(--text); border-color: var(--border-strong); }
+  .agent-banner {
+    background: var(--banner-bg);
+    border: 1px solid var(--agent-border);
+    border-radius: 12px;
+    padding: 11px 14px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--banner-text);
+  }
+  .agent-prompt {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--input-bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 13px 14px;
+    color: var(--text);
+    max-height: 320px;
+    overflow-y: auto;
+    user-select: all;
+  }
+  .disk-row { padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .disk-row:last-child { border-bottom: none; }
+  .disk-row:hover { background: var(--surface-hover); }
+  .disk-row.hdd { opacity: 0.55; cursor: not-allowed; }
+  .sheet-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .sheet-brand {
+    padding: 8px 18px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    background: var(--solid);
+  }
+  .fish-emblem { width: 24px; height: 24px; stroke: currentColor; fill: none; flex-shrink: 0; }
+  .log-clear-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--muted);
+    border-radius: 7px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .log-clear-btn:hover { background: var(--surface-hover); color: var(--red); border-color: var(--border-strong); }
+  .log-clear-btn svg { width: 12px; height: 12px; flex-shrink: 0; }
+  .model-chevron {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    color: var(--text);
+    opacity: 0.72;
+    margin-left: 1px;
+  }
+  .quota-readout {
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--blue);
+    white-space: nowrap;
+  }
+  .quota-hero {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .quota-hero-pct {
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+  .quota-hero-gb {
+    font-size: 15px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--blue);
+  }
+  .quota-bounds {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+  .quota-slider-lg {
+    width: 100%;
+    accent-color: var(--blue);
+    cursor: pointer;
+    height: 6px;
+  }
+  .model-list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .icon-spin-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 4px 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .icon-spin-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .icon-spin-btn:disabled { opacity: 0.65; cursor: wait; }
+  .icon-spin-btn svg { width: 13px; height: 13px; flex-shrink: 0; }
+  @keyframes lkvf-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  .icon-spin-btn.spinning svg { animation: lkvf-spin 0.75s linear infinite; }
+  /* Apple-style Accelerator Engine Switch (topbar + Settings) & ? Info List */
+  .accel-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 8px 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.16s, border-color 0.16s, opacity 0.16s;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .accel-toggle:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .accel-toggle:disabled { opacity: 0.6; cursor: wait; }
+  .accel-toggle .accel-toggle-icon { font-size: 12px; line-height: 1; }
+  .accel-toggle:not(.on) .accel-toggle-label { color: var(--muted); }
+  .ios-switch-track, .ios-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 30px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--border-strong);
+    transition: background 0.18s ease;
+    flex-shrink: 0;
+    padding: 0;
+    border: none;
+    cursor: pointer;
+  }
+  .ios-switch { width: 38px; height: 22px; }
+  .accel-toggle.on .ios-switch-track, .ios-switch.on { background: var(--green); }
+  .ios-switch-thumb {
+    position: absolute;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.22);
+    transition: transform 0.18s ease;
+  }
+  .ios-switch .ios-switch-thumb { width: 18px; height: 18px; }
+  .accel-toggle.on .ios-switch-thumb { transform: translateX(12px); }
+  .ios-switch.on .ios-switch-thumb { transform: translateX(16px); }
+  .label-with-help { display: inline-flex; align-items: center; gap: 6px; }
+  .help-btn {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-subtle);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .help-btn:hover { background: var(--blue); color: #ffffff; border-color: var(--blue); }
+  .oss-item {
+    padding: 11px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    text-decoration: none;
+    color: var(--text);
+    transition: background 0.15s;
+  }
+  .oss-item:last-child { border-bottom: none; }
+  .oss-item:hover { background: var(--surface-hover); }
+  .oss-item-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; }
+  .oss-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--pill-ram-bg);
+    color: var(--pill-ram-fg);
+  }
+  .oss-item-repo { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: var(--blue); margin-top: 2px; }
+  .oss-item-desc { font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+  .oss-arrow { font-size: 14px; color: var(--muted); flex-shrink: 0; }
+  #accel-info-modal { z-index: 60; }
+  .hidden { display: none !important; }
+  .toast {
+    position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
+    background: var(--toast-bg); border: 1px solid var(--border-strong);
+    color: var(--toast-text); padding: 8px 16px; border-radius: 999px; font-size: 12.5px;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 100;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <button type="button" class="model-pill" id="btn-model-switcher" title="Switch, Scan, Import, Pause or Eject Model">
+        <span class="dot ok" id="press-dot"></span>
+        <span id="model-badge">Loading...</span>
+        <span class="accel-tag hidden" id="accel-badge"></span>
+        <svg class="model-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 6l4 4 4-4"/>
+        </svg>
+      </button>
+      <button type="button" class="accel-toggle on" id="btn-accel-toggle" role="switch" aria-checked="true" title="Toggle Acceleration Engine">
+        <span class="accel-toggle-icon">⚡</span>
+        <span class="accel-toggle-label" data-i18n="accel_engine">Accel Engine</span>
+        <span class="ios-switch-track" aria-hidden="true"><span class="ios-switch-thumb"></span></span>
+      </button>
+    </div>
+
+    <div class="controls">
+      <button class="btn agent-btn" id="btn-agent" data-i18n="connect_agent">⚡ Connect Agent</button>
+      <button class="btn" id="btn-settings" data-i18n="settings">⚙️ Settings</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="container">
+      <!-- Top Row of Content: RAM & SSD Usage Bars -->
+      <div class="meters-card">
+        <div class="meter">
+          <div class="meter-top">
+            <div class="meter-left"><span class="lbl">RAM</span><span class="sub" id="m-ram-model"></span></div>
+            <div class="meter-right"><span class="val" id="m-ram">- / -</span></div>
+          </div>
+          <div class="track"><div class="fill ram" id="ram-bar" style="width:0%"></div></div>
+        </div>
+        <div class="sep"></div>
+        <div class="meter">
+          <div class="meter-top">
+            <div class="meter-left"><span class="lbl">SSD</span></div>
+            <div class="meter-right">
+              <span class="val" id="m-ssd">- / -</span>
+              <button class="edit-icon" id="btn-edit-ssd" title="Edit SSD Limit">✎</button>
+            </div>
+          </div>
+          <div class="track"><div class="fill ssd" id="ssd-bar" style="width:0%"></div></div>
+        </div>
+      </div>
+
+      <!-- Proxy Status & 1-Click Integration Bar -->
+      <div class="runtime-bar">
+        <div class="ep-group">
+          <div class="ep-item"><span class="k">OpenAI</span><code id="ep-openai">-</code></div>
+          <div class="ep-item"><span class="k">Ollama</span><code id="ep-ollama">-</code></div>
+          <div class="ep-item"><span class="k" data-i18n="exit_mode">退出策略</span><code id="ep-lifecycle">-</code></div>
+        </div>
+        <div class="ep-actions">
+          <button class="btn" id="btn-copy-api" data-i18n="copy_url">复制地址</button>
+          <button class="btn" id="btn-compact" data-i18n="compact">整理碎片</button>
+          <button class="btn primary" id="btn-bench" data-i18n="quick_bench">⚡ 快速体检</button>
+        </div>
+      </div>
+
+      <!-- KV Cache Pool Slots (Metadata only — zero conversation text) -->
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="kv_pool_title">KV Cache 缓存池（仅展示内存/SSD 槽位元数据，不读取对话内容）</h2>
+          <div class="panel-meta">
+            <span id="meta-hit">-</span>
+            <span id="meta-tps">-</span>
+            <span id="meta-io">-</span>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="col_slot">缓存槽 ID</th>
+              <th data-i18n="col_tier">所在层级</th>
+              <th data-i18n="col_tokens">Token 长度</th>
+              <th data-i18n="col_size">KV / State 体积</th>
+              <th data-i18n="col_action" style="text-align:right;">操作</th>
+            </tr>
+          </thead>
+          <tbody id="slot-tbody">
+            <tr><td colspan="5" class="empty-row" data-i18n="no_slots">暂无活跃 KV Cache 槽位。通过任意客户端连接上方 API 后自动代理缓存。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Live Runtime Log (LM Studio Server Style) -->
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="live_log_title">实时代理运行日志</h2>
+          <div class="panel-meta">
+            <span id="meta-reqs">0 requests</span>
+            <button type="button" class="log-clear-btn" id="btn-clear-logs" title="Clear all logs" aria-label="Clear logs">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 4.2h11"/>
+                <path d="M6 4.2V2.8c0-.4.3-.8.8-.8h2.4c.5 0 .8.4.8.8v1.4"/>
+                <path d="M4.2 4.2l.6 8.8c0 .6.5 1 1.1 1h4.2c.6 0 1.1-.4 1.1-1l.6-8.8"/>
+                <path d="M6.7 7v4.5M9.3 7v4.5"/>
+              </svg>
+              <span data-i18n="clear_logs">Clear</span>
+            </button>
+          </div>
+        </div>
+        <div class="log-box" id="log-box">
+          <div class="log-line"><span class="log-ts">--:--:--</span><span data-i18n="log_ready">代理服务已就绪，等待请求（每秒刷新）...</span></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Apple Settings Sheet Modal -->
+  <div class="modal-backdrop" id="modal">
+    <div class="sheet">
+      <div class="sheet-head">
+        <h3 data-i18n="settings_title">设置与存储管理</h3>
+        <button class="close-btn" id="btn-close-modal" aria-label="Close" title="Close">✕</button>
+      </div>
+      <div class="seg">
+        <button class="active" data-stab="general" data-i18n="tab_general">常用与 SSD</button>
+        <button data-stab="advanced" data-i18n="tab_advanced">全部配置项</button>
+        <button data-stab="disks" data-i18n="tab_disks">存储盘</button>
+      </div>
+
+      <div class="sheet-body" id="stab-general">
+        <div class="group">
+          <div class="row">
+            <div><label data-i18n="cfg_language">Language</label><small>12 built-in languages (offline)</small></div>
+            <select id="lang-select" aria-label="Language"></select>
+          </div>
+          <div class="row">
+            <div><label data-i18n="cfg_theme">Appearance</label><small data-i18n="cfg_theme_desc">Default light mode, switch anytime</small></div>
+            <div class="theme-seg" id="theme-switch" role="group" aria-label="Appearance">
+              <button type="button" data-theme-opt="light" data-i18n="theme_light">☀️ Light</button>
+              <button type="button" data-theme-opt="dark" data-i18n="theme_dark">🌙 Dark</button>
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label-with-help">
+                <label data-i18n="cfg_accel_engine">Acceleration Engine</label>
+                <button type="button" class="help-btn" id="btn-accel-help" aria-label="About Acceleration Engine" title="Open-source components">?</button>
+              </div>
+              <small data-i18n="cfg_accel_desc">Auto-stack lossless speculative decoding across all open models</small>
+            </div>
+            <button type="button" class="ios-switch on" id="cfg-accel-switch" role="switch" aria-checked="true" aria-label="Toggle Acceleration Engine">
+              <span class="ios-switch-thumb"></span>
+            </button>
+          </div>
+          <div class="row row-stack">
+            <div class="row-stack-top">
+              <div><label data-i18n="cfg_quota">SSD Allocated Limit</label><small id="cfg-quota-hint">Available SSD: -</small></div>
+              <span class="quota-readout" id="cfg-ssd-readout">-</span>
+              <input type="hidden" id="cfg-ssd-quota" data-cfg="ssd.quota">
+            </div>
+            <input type="range" class="quota-slider-lg" id="cfg-ssd-slider" min="1" max="50" step="1" value="25" aria-label="SSD Allocated Limit">
+            <div class="quota-bounds">
+              <span id="cfg-ssd-min">Min: 1%</span>
+              <span id="cfg-ssd-max">Max: 50%</span>
+            </div>
+          </div>
+          <div class="row">
+            <div><label data-i18n="cfg_lifecycle">退出释放策略</label><small data-i18n="cfg_lifecycle_desc">ephemeral 退出零残留；pin_only 仅保留 Pin</small></div>
+            <select data-cfg="ssd.lifecycle">
+              <option value="ephemeral">ephemeral (0 B)</option>
+              <option value="pin_only">pin_only</option>
+              <option value="persistent">persistent</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label data-i18n="cfg_preset">性能预设</label></div>
+            <select data-cfg="hardware.preset">
+              <option value="balanced">balanced</option>
+              <option value="low-memory">low-memory</option>
+              <option value="max-fidelity">max-fidelity</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label data-i18n="cfg_cold">冷稀疏表 SSD 自动卸载</label></div>
+            <input type="checkbox" data-cfg="memory.offload_cold_tables">
+          </div>
+          <div class="row">
+            <div><label data-i18n="cfg_idle">闲置自动归还内存 (秒)</label></div>
+            <input type="number" min="0" step="60" data-cfg="memory.idle_ram_reclaim_seconds">
+          </div>
+        </div>
+      </div>
+
+      <div class="sheet-body hidden" id="stab-advanced">
+        <div class="group">
+          <div class="row"><label>hardware.backend</label><select data-cfg="hardware.backend"><option value="auto">auto</option><option value="mlx">mlx</option><option value="llama_cpp">llama_cpp</option></select></div>
+          <div class="row"><label>hardware.profile</label><input type="text" data-cfg="hardware.profile"></div>
+          <div class="row"><label>memory.hot_cache_max_ratio</label><input type="number" step="0.01" min="0.05" max="0.5" data-cfg="memory.hot_cache_max_ratio"></div>
+          <div class="row"><label>memory.prefer_native_kv_quant</label><input type="checkbox" data-cfg="memory.prefer_native_kv_quant"></div>
+          <div class="row"><label>memory.keep_indexer_in_ram</label><input type="checkbox" data-cfg="memory.keep_indexer_in_ram"></div>
+          <div class="row"><label>memory.evict_on_pressure</label><input type="checkbox" data-cfg="memory.evict_on_pressure"></div>
+          <div class="row"><label>memory.cold_table_cache_rows</label><input type="number" step="1024" data-cfg="memory.cold_table_cache_rows"></div>
+          <div class="row"><label>ssd.max_quota_ratio</label><input type="number" step="0.05" min="0.1" max="0.9" data-cfg="ssd.max_quota_ratio"></div>
+          <div class="row"><label>ssd.min_quota_floor</label><input type="text" data-cfg="ssd.min_quota_floor"></div>
+          <div class="row"><label>ssd.reserve_free</label><input type="text" data-cfg="ssd.reserve_free"></div>
+          <div class="row"><label>ssd.kv_quantization</label><select data-cfg="ssd.kv_quantization"><option value="auto">auto</option><option value="native_q8">native_q8</option><option value="int8">int8</option><option value="none">none</option></select></div>
+          <div class="row"><label>ssd.block_tokens</label><input type="number" step="64" data-cfg="ssd.block_tokens"></div>
+          <div class="row"><label>ssd.direct_io</label><input type="checkbox" data-cfg="ssd.direct_io"></div>
+          <div class="row"><label>ssd.io_workers</label><input type="number" min="1" max="16" data-cfg="ssd.io_workers"></div>
+          <div class="row"><label>ssd.require_ssd</label><input type="checkbox" data-cfg="ssd.require_ssd"></div>
+          <div class="row"><label>server.host</label><input type="text" data-cfg="server.host"></div>
+          <div class="row"><label>server.port</label><input type="number" data-cfg="server.port"></div>
+          <div class="row"><label>server.api_key</label><input type="text" data-cfg="server.api_key"></div>
+        </div>
+      </div>
+
+      <div class="sheet-body hidden" id="stab-disks">
+        <div class="group">
+          <div class="row"><label>ssd.cache_dir</label><input type="text" data-cfg="ssd.cache_dir"></div>
+        </div>
+        <div class="group" id="disk-list"></div>
+      </div>
+
+      <div class="sheet-foot">
+        <button class="btn" id="btn-modal-compact" data-i18n="compact">整理碎片</button>
+        <button class="btn primary" id="btn-save-cfg" data-i18n="save">保存设置</button>
+      </div>
+      <div class="sheet-brand" id="settings-brand">
+        <svg class="fish-emblem" viewBox="0 0 100 100" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M24 77 C24 53 41 36 61 30" stroke-width="4.2"/>
+          <path d="M58 20 Q72 11 84 15 Q80 29 69 36" stroke-width="3.8"/>
+          <path d="M58 20 Q60 30 69 36" stroke-width="3.8"/>
+          <circle cx="71" cy="21.5" r="2.6" stroke-width="2.6"/>
+          <path d="M82 19 Q89 22 89 29" stroke-width="2.2"/>
+          <path d="M56 33 Q47 25 37 21 M56 33 Q61 42 62 53" stroke-width="3.2"/>
+          <path d="M48 39 Q38 32 28 29 M48 39 Q53 49 53 60" stroke-width="3.0"/>
+          <path d="M40 46 Q30 41 21 40 M40 46 Q45 56 45 65" stroke-width="2.8"/>
+          <path d="M33 55 Q25 51 17 52 M33 55 Q37 63 38 70" stroke-width="2.5"/>
+          <path d="M28 65 Q21 63 15 64 M28 65 Q32 71 34 75" stroke-width="2.3"/>
+          <path d="M47 17 Q30 19 21 35" stroke-width="2.2"/>
+          <path d="M24 77 Q15 76 9 68 M24 77 Q24 88 37 90" stroke-width="3.6"/>
+          <path d="M23 78 L12 79 M24 78 L17 87 M25 78 L25 90" stroke-width="2.0"/>
+        </svg>
+        <span>LocalKVFlash</span>
+        <span class="ver-badge" id="settings-version">v0.2.0</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Apple Quick SSD Quota Slider Modal (opened by ✎ on SSD card) -->
+  <div class="modal-backdrop" id="ssd-quota-modal">
+    <div class="sheet" style="width:min(440px,92vw);">
+      <div class="sheet-head">
+        <h3 data-i18n="cfg_quota">SSD Allocated Limit</h3>
+        <button class="close-btn" id="btn-close-ssd-modal" aria-label="Close" title="Close">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="group">
+          <div class="row row-stack" style="gap:12px;padding:14px 16px;">
+            <div style="font-size:12px;color:var(--muted);" id="qm-free-info">Detected free SSD space: -</div>
+            <div class="quota-hero">
+              <span class="quota-hero-pct" id="qm-pct-val">25%</span>
+              <span class="quota-hero-gb" id="qm-gb-val">- GB</span>
+            </div>
+            <input type="range" class="quota-slider-lg" id="qm-slider" min="1" max="50" step="1" value="25" aria-label="SSD Limit Percentage">
+            <div class="quota-bounds">
+              <span id="qm-min-lbl">Min: 1%</span>
+              <span id="qm-max-lbl">Max: 50%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="sheet-foot">
+        <button class="btn" id="btn-qm-cancel" data-i18n="cancel">Cancel</button>
+        <button class="btn primary" id="btn-qm-confirm" data-i18n="confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Apple 1-Click Send to Agent Modal -->
+  <div class="modal-backdrop" id="agent-modal">
+    <div class="sheet">
+      <div class="sheet-head">
+        <h3 data-i18n="agent_title">1-Click Connect to Agent</h3>
+        <button class="close-btn" id="btn-close-agent" aria-label="Close" title="Close">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="agent-banner" data-i18n="agent_guide">
+          Click "Copy for Agent" below and paste directly into Cursor, Claude Code, Codex, Cline, or DeepSeek Harness to connect automatically.
+        </div>
+        <pre class="agent-prompt" id="agent-prompt-box"></pre>
+      </div>
+      <div class="sheet-foot">
+        <button class="btn" id="btn-agent-copy-url" data-i18n="copy_url">Copy URL</button>
+        <button class="btn primary" id="btn-copy-agent" data-i18n="agent_copy_btn">📋 Copy for Agent</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Apple Model Manager & Runtime Controls Sheet -->
+  <div class="modal-backdrop" id="model-modal">
+    <div class="sheet">
+      <div class="sheet-head">
+        <h3 data-i18n="models_title">Models & Runtime</h3>
+        <button class="close-btn" id="btn-close-models" aria-label="Close" title="Close">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="group">
+          <div class="row">
+            <div><strong id="mm-active-name">No model loaded</strong><small id="mm-active-sub">Click a model below or scan/import</small></div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="btn" id="btn-pause-resume">⏸ Pause</button>
+              <button class="btn" id="btn-eject-model">⏏ Eject</button>
+            </div>
+          </div>
+          <div class="row">
+            <input type="text" id="import-model-path" placeholder="/path/to/mlx-model or .gguf" style="flex:1;width:auto;">
+            <button class="btn" id="btn-import-model" data-i18n="import_model">📂 Import</button>
+          </div>
+        </div>
+        <div class="group">
+          <div class="model-list-head">
+            <span data-i18n="local_models_hdr">Local Models</span>
+            <button type="button" class="icon-spin-btn" id="btn-refresh-models" title="Re-scan all local model directories">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
+                <path d="M13.5 2.5v2.8h-2.8"/>
+              </svg>
+              <span data-i18n="refresh_models">Refresh</span>
+            </button>
+          </div>
+          <div id="model-list">
+            <div class="row"><small>Scanning local models...</small></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Apple Open-Source Acceleration Engine Info Modal (opened by ? in Settings) -->
+  <div class="modal-backdrop" id="accel-info-modal">
+    <div class="sheet" style="width:min(520px,92vw);">
+      <div class="sheet-head">
+        <h3 data-i18n="accel_info_title">Acceleration Engine · Open-Source Stack</h3>
+        <button class="close-btn" id="btn-close-accel-info" aria-label="Close" title="Close">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="agent-banner" data-i18n="accel_info_intro">
+          Automatically activates compatible lossless speculative decoding for Qwen, DeepSeek, MiniMax, GLM, Gemma, Llama & future open models — click any component below to open its GitHub repository in your browser.
+        </div>
+        <div class="group" id="accel-oss-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const I18N = {
+  "zh-CN": { name: "简体中文", clear_logs: "清除", logs_cleared: "已清除全部日志", accel_engine: "加速引擎", cfg_accel_engine: "加速引擎", cfg_accel_desc: "自动无损叠加速解（DFlash / MTP / EAGLE-3 / N-gram）", accel_info_title: "加速引擎 · 开源组件列表", accel_info_intro: "自动为 Qwen、DeepSeek、MiniMax、GLM、Gemma、Llama 及未来开源模型匹配最佳无损投机加速，不压缩模型权重。点击下方任意组件可在浏览器中打开其 GitHub 仓库。", accel_on_toast: "⚡ 加速引擎已开启", accel_off_toast: "加速引擎已关闭（原生模式）", cfg_language: "界面语言", cfg_theme: "外观模式", cfg_theme_desc: "默认白天模式，可随时切换深夜模式", theme_light: "☀️ 白天", theme_dark: "🌙 深夜", connect_agent: "⚡ 一键接入 Agent", agent_title: "一键复制发给 Agent 接入", agent_guide: "点击下方「一键复制给 Agent」，直接粘贴发给 Cursor、Claude Code、Codex、Cline 或 DeepSeek Harness，Agent 会自动完成本地接口或 CI 接入。", agent_copy_btn: "📋 一键复制给 Agent", agent_copied: "已复制！直接发给你的 Agent 即可", settings: "⚙️ 设置", exit_mode: "退出策略", copy_url: "复制地址", compact: "整理碎片", quick_bench: "⚡ 快速体检", kv_pool_title: "KV Cache 缓存池（仅元数据，不读取对话正文）", col_slot: "缓存槽 ID", col_tier: "层级", col_tokens: "Token 数", col_size: "占用体积", col_action: "操作", no_slots: "暂无活跃 KV Cache 槽位。通过 Cursor / Cherry Studio / Open WebUI 连接上方 API 后自动代理。", live_log_title: "实时代理运行日志", log_ready: "代理服务已就绪，等待请求（每秒刷新）...", settings_title: "设置与存储管理", cancel: "取消", confirm: "确定", free_ssd_lbl: "检测到当前 SSD 剩余容量", models_title: "模型与运行控制", local_models_hdr: "本机已扫描模型", refresh_models: "刷新扫描", import_model: "📂 导入", tab_general: "常用与 SSD", tab_advanced: "全部配置项", tab_disks: "存储盘", cfg_quota: "SSD 总分配上限", cfg_lifecycle: "退出释放策略", cfg_lifecycle_desc: "ephemeral 退出零残留；pin_only 仅保留 Pin", cfg_preset: "性能预设", cfg_cold: "冷稀疏表 SSD 自动卸载", cfg_idle: "闲置自动归还内存 (秒)", save: "保存设置", pin: "常驻保留", unpin: "取消保留", release: "立即清除", active_ssd: "当前使用", use_ssd: "点击切换", blocked_hdd: "机械盘拦截", model_ram: "模型" },
+  "zh-TW": { name: "繁體中文", clear_logs: "清除", logs_cleared: "已清除全部日誌", accel_engine: "加速引擎", cfg_accel_engine: "加速引擎", cfg_accel_desc: "自動無損疊加投機解碼（DFlash / MTP / EAGLE-3 / N-gram）", accel_info_title: "加速引擎 · 開源元件列表", accel_info_intro: "自動為 Qwen、DeepSeek、MiniMax、GLM、Gemma、Llama 與未來開源模型配對最佳無損投機加速，不壓縮權重。點擊任意元件即可於瀏覽器開啟 GitHub。", accel_on_toast: "⚡ 加速引擎已開啟", accel_off_toast: "加速引擎已關閉（原生模式）", cfg_language: "介面語言", cfg_theme: "外觀模式", cfg_theme_desc: "預設日間模式，可隨時切換深夜模式", theme_light: "☀️ 日間", theme_dark: "🌙 深夜", connect_agent: "⚡ 一鍵接入 Agent", agent_title: "一鍵複製發給 Agent 接入", agent_guide: "點擊下方「一鍵複製給 Agent」，直接貼上發給 Cursor、Claude Code、Codex 或任意 AI Agent 即可自動完成接入。", agent_copy_btn: "📋 一鍵複製給 Agent", agent_copied: "已複製！直接發給你的 Agent 即可", settings: "⚙️ 設定", exit_mode: "退出策略", copy_url: "複製位址", compact: "整理碎片", quick_bench: "⚡ 快速體檢", kv_pool_title: "KV Cache 快取池（僅中繼資料，不讀取對話內容）", col_slot: "快取槽 ID", col_tier: "層級", col_tokens: "Token 數", col_size: "佔用體積", col_action: "操作", no_slots: "暫無活躍 KV Cache 槽位，連線上方 API 後自動代理。", live_log_title: "即時代理執行日誌", log_ready: "代理服務已就緒（每秒更新）...", settings_title: "設定與儲存管理", cancel: "取消", confirm: "確定", free_ssd_lbl: "偵測到 SSD 剩餘容量", models_title: "模型與執行控制", local_models_hdr: "本機已掃描模型", refresh_models: "重新掃描", import_model: "📂 匯入", tab_general: "常用與 SSD", tab_advanced: "全部設定項", tab_disks: "儲存磁碟", cfg_quota: "SSD 總分配上限", cfg_lifecycle: "退出釋放策略", cfg_lifecycle_desc: "ephemeral 退出零殘留；pin_only 僅留 Pin", cfg_preset: "效能預設", cfg_cold: "冷稀疏表 SSD 自動卸載", cfg_idle: "閒置自動歸還記憶體 (秒)", save: "儲存設定", pin: "常駐保留", unpin: "取消保留", release: "立即清除", active_ssd: "使用中", use_ssd: "點擊切換", blocked_hdd: "傳統硬碟攔截", model_ram: "模型" },
+  "en": { name: "English", clear_logs: "Clear", logs_cleared: "All logs cleared", accel_engine: "Accel Engine", cfg_accel_engine: "Acceleration Engine", cfg_accel_desc: "Auto-stack lossless speculative decoding (DFlash / MTP / EAGLE-3 / N-gram)", accel_info_title: "Acceleration Engine · Open-Source Stack", accel_info_intro: "Automatically stacks compatible lossless speculative accelerators for Qwen, DeepSeek, MiniMax, GLM, Gemma, Llama & future models without re-quantizing weights. Click any item to open its GitHub repository in your browser.", accel_on_toast: "⚡ Acceleration Engine ON", accel_off_toast: "Acceleration Engine OFF (Native mode)", cfg_language: "Language", cfg_theme: "Appearance", cfg_theme_desc: "Default light mode, switch anytime", theme_light: "☀️ Light", theme_dark: "🌙 Dark", connect_agent: "⚡ Connect Agent", agent_title: "1-Click Connect to Agent", agent_guide: "Copy the prompt below and send it directly to your AI Agent (Cursor, Claude Code, Codex, Cline, DeepSeek Harness) to auto-integrate LocalKVFlash into your app or CI.", agent_copy_btn: "📋 Copy for Agent", agent_copied: "Copied! Paste directly to your Agent", settings: "⚙️ Settings", exit_mode: "Exit Policy", copy_url: "Copy URL", compact: "Compact", quick_bench: "⚡ Quick Bench", kv_pool_title: "KV Cache Pool (Metadata only — zero chat text displayed)", col_slot: "Cache Slot ID", col_tier: "Tier", col_tokens: "Tokens", col_size: "Size", col_action: "Actions", no_slots: "No active KV cache slots yet. Connect any OpenAI or Ollama client above.", live_log_title: "Live Proxy Runtime Log", log_ready: "Proxy ready, waiting for requests (1s refresh)...", settings_title: "Settings & Storage", cancel: "Cancel", confirm: "Confirm", free_ssd_lbl: "Available SSD free space", models_title: "Models & Runtime", local_models_hdr: "Local Models", refresh_models: "Refresh", import_model: "📂 Import", tab_general: "General & SSD", tab_advanced: "All Settings", tab_disks: "Drives", cfg_quota: "SSD Allocated Limit", cfg_lifecycle: "Exit Cleanup Policy", cfg_lifecycle_desc: "ephemeral leaves 0 B; pin_only keeps pinned slots", cfg_preset: "Preset", cfg_cold: "Auto-Offload Cold Tables", cfg_idle: "Idle RAM Reclaim (sec)", save: "Save", pin: "Keep", unpin: "Unkeep", release: "Clear", active_ssd: "Active", use_ssd: "Use SSD", blocked_hdd: "HDD Blocked", model_ram: "Model" },
+  "ja": { name: "日本語", accel_engine: "高速化エンジン", cfg_accel_engine: "高速化エンジン", cfg_accel_desc: "損失なし投機的デコードを自動適用（DFlash / MTP / EAGLE-3 / N-gram）", accel_info_title: "高速化エンジン・オープンソース一覧", accel_info_intro: "Qwen / DeepSeek / MiniMax / GLM / Gemma / Llama 等に最適な無損失高速化を自動適用します。各項目をクリックするとブラウザで GitHub を開きます。", accel_on_toast: "⚡ 高速化エンジン ON", accel_off_toast: "高速化エンジン OFF", cfg_language: "言語", cfg_theme: "外観", cfg_theme_desc: "デフォルトはライトモード", theme_light: "☀️ ライト", theme_dark: "🌙 ダーク", connect_agent: "⚡ Agent接続", agent_title: "Agentへワンクリック連携", agent_guide: "下のボタンでコピーし、Cursor / Claude Code / Codex などの AI Agent にそのまま貼り付けるだけで自動連携できます。", agent_copy_btn: "📋 Agent用にコピー", agent_copied: "コピーしました！Agentに貼り付けてください", settings: "⚙️ 設定", exit_mode: "終了時動作", copy_url: "URLをコピー", compact: "最適化", quick_bench: "⚡ ベンチ", kv_pool_title: "KVキャッシュプール（メタデータのみ表示）", col_slot: "スロット ID", col_tier: "階層", col_tokens: "トークン数", col_size: "サイズ", col_action: "操作", no_slots: "アクティブなKVキャッシュはありません。上のAPIに接続してください。", live_log_title: "リアルタイム実行ログ", log_ready: "プロキシ待機中（1秒ごとに更新）...", settings_title: "設定とストレージ", done: "完了", tab_general: "一般・SSD", tab_advanced: "詳細設定", tab_disks: "ドライブ", cfg_quota: "SSD割当上限", cfg_lifecycle: "終了時解放ポリシー", cfg_lifecycle_desc: "ephemeralは終了時に完全解放", cfg_preset: "プリセット", cfg_cold: "巨大疎テーブルSSDオフロード", cfg_idle: "アイドルRAM解放(秒)", save: "保存", pin: "常駐保護", unpin: "保護解除", release: "削除", active_ssd: "使用中", use_ssd: "切替", blocked_hdd: "HDD拒否", model_ram: "モデル" },
+  "ko": { name: "한국어", accel_engine: "가속 엔진", cfg_accel_engine: "가속 엔진", cfg_accel_desc: "무손실 투기적 디코딩 자동 적용 (DFlash / MTP / EAGLE-3 / N-gram)", accel_info_title: "가속 엔진 · 오픈소스 구성 요소", accel_info_intro: "Qwen, DeepSeek, MiniMax, GLM, Gemma, Llama 등 오픈 모델에 무손실 가속을 자동 적용합니다. 항목을 클릭하면 브라우저에서 GitHub가 열립니다.", accel_on_toast: "⚡ 가속 엔진 켜짐", accel_off_toast: "가속 엔진 꺼짐", cfg_language: "언어", cfg_theme: "화면 테마", cfg_theme_desc: "기본 라이트 모드, 언제든 전환 가능", theme_light: "☀️ 라이트", theme_dark: "🌙 다크", connect_agent: "⚡ Agent 연결", agent_title: "원클릭 Agent 연결", agent_guide: "아래 텍스트를 복사하여 Cursor, Claude Code, Codex 등 AI Agent에 그대로 보내면 로컬 API 및 CI 연동이 자동으로 완료됩니다.", agent_copy_btn: "📋 Agent용 복사", agent_copied: "복사됨! Agent에 바로 붙여넣으세요", settings: "⚙️ 설정", exit_mode: "종료 정책", copy_url: "URL 복사", compact: "압축 정리", quick_bench: "⚡ 빠른 점검", kv_pool_title: "KV 캐시 풀 (메타데이터 전용 · 대화 내용 미표시)", col_slot: "슬롯 ID", col_tier: "계층", col_tokens: "토큰 수", col_size: "크기", col_action: "작업", no_slots: "활성 KV 캐시가 없습니다. 위 API에 클라이언트를 연결하세요.", live_log_title: "실시간 프록시 로그", log_ready: "프록시 준비 완료 (1초마다 새로고침)...", settings_title: "설정 및 스토리지", done: "완료", tab_general: "일반 및 SSD", tab_advanced: "전체 설정", tab_disks: "드라이브", cfg_quota: "SSD 할당 한도", cfg_lifecycle: "종료 시 정리 정책", cfg_lifecycle_desc: "ephemeral은 종료 시 0 B 잔류", cfg_preset: "프리셋", cfg_cold: "콜드 테이블 SSD 오프로드", cfg_idle: "유휴 RAM 반환(초)", save: "저장", pin: "상주 보관", unpin: "보관 해제", release: "삭제", active_ssd: "사용 중", use_ssd: "선택", blocked_hdd: "HDD 차단", model_ram: "모델" },
+  "de": { name: "Deutsch", cfg_language: "Sprache", cfg_theme: "Erscheinungsbild", cfg_theme_desc: "Standardmäßig Hellmodus", theme_light: "☀️ Hell", theme_dark: "🌙 Dunkel", connect_agent: "⚡ Agent verbinden", agent_title: "1-Klick Agent-Anbindung", agent_guide: "Text kopieren und direkt an deinen AI-Agenten (Cursor, Claude Code, Codex) senden – die lokale API & CI-Integration erfolgt automatisch.", agent_copy_btn: "📋 Für Agent kopieren", agent_copied: "Kopiert! Direkt an den Agent senden", settings: "⚙️ Einstellungen", exit_mode: "Beenden", copy_url: "URL kopieren", compact: "Kompaktieren", quick_bench: "⚡ Schnelltest", kv_pool_title: "KV-Cache-Pool (Nur Metadaten — kein Chat-Inhalt)", col_slot: "Slot-ID", col_tier: "Ebene", col_tokens: "Tokens", col_size: "Größe", col_action: "Aktion", no_slots: "Noch keine KV-Cache-Slots aktiv.", live_log_title: "Live-Proxy-Protokoll", log_ready: "Proxy bereit (1s Aktualisierung)...", settings_title: "Einstellungen & Speicher", done: "Fertig", tab_general: "Allgemein & SSD", tab_advanced: "Alle Optionen", tab_disks: "Laufwerke", cfg_quota: "SSD-Limit", cfg_lifecycle: "Bereinigung beim Beenden", cfg_lifecycle_desc: "ephemeral hinterlässt 0 B", cfg_preset: "Profil", cfg_cold: "Cold-Tables auf SSD", cfg_idle: "Idle-RAM-Freigabe (Sek.)", save: "Speichern", pin: "Behalten", unpin: "Freigeben", release: "Löschen", active_ssd: "Aktiv", use_ssd: "Nutzen", blocked_hdd: "HDD gesperrt", model_ram: "Modell" },
+  "fr": { name: "Français", cfg_language: "Langue", cfg_theme: "Apparence", cfg_theme_desc: "Mode clair par défaut", theme_light: "☀️ Clair", theme_dark: "🌙 Sombre", connect_agent: "⚡ Connecter Agent", agent_title: "Connexion Agent en 1 clic", agent_guide: "Copiez le bloc ci-dessous et envoyez-le directement à votre agent IA (Cursor, Claude Code, Codex) pour intégrer LocalKVFlash ou votre CI.", agent_copy_btn: "📋 Copier pour l'Agent", agent_copied: "Copié ! Collez directement à votre Agent", settings: "⚙️ Réglages", exit_mode: "Sortie", copy_url: "Copier URL", compact: "Compacter", quick_bench: "⚡ Test rapide", kv_pool_title: "Pool KV Cache (Métadonnées uniquement)", col_slot: "ID Slot", col_tier: "Niveau", col_tokens: "Tokens", col_size: "Taille", col_action: "Actions", no_slots: "Aucun slot KV actif. Connectez un client API ci-dessus.", live_log_title: "Journal proxy en direct", log_ready: "Proxy prêt (rafraîchissement 1s)...", settings_title: "Réglages et stockage", done: "Fermer", tab_general: "Général & SSD", tab_advanced: "Tout configurer", tab_disks: "Disques", cfg_quota: "Quota SSD alloué", cfg_lifecycle: "Nettoyage à la sortie", cfg_lifecycle_desc: "ephemeral laisse 0 o", cfg_preset: "Préréglage", cfg_cold: "Décharger tables froides", cfg_idle: "Libération RAM (s)", save: "Enregistrer", pin: "Conserver", unpin: "Relâcher", release: "Effacer", active_ssd: "Actif", use_ssd: "Utiliser", blocked_hdd: "HDD bloqué", model_ram: "Modèle" },
+  "es": { name: "Español", cfg_language: "Idioma", cfg_theme: "Apariencia", cfg_theme_desc: "Modo claro por defecto", theme_light: "☀️ Claro", theme_dark: "🌙 Oscuro", connect_agent: "⚡ Conectar Agent", agent_title: "Conectar Agent en 1 clic", agent_guide: "Copia el texto y envíalo directamente a tu AI Agent (Cursor, Claude Code, Codex) para configurar LocalKVFlash o tu CI automáticamente.", agent_copy_btn: "📋 Copiar para Agent", agent_copied: "¡Copiado! Pégalo a tu Agent", settings: "⚙️ Ajustes", exit_mode: "Al salir", copy_url: "Copiar URL", compact: "Compactar", quick_bench: "⚡ Test rápido", kv_pool_title: "Pool KV Cache (Solo metadatos, sin texto de chat)", col_slot: "Slot ID", col_tier: "Nivel", col_tokens: "Tokens", col_size: "Tamaño", col_action: "Acciones", no_slots: "Sin slots KV activos. Conecta cualquier cliente arriba.", live_log_title: "Registro en vivo", log_ready: "Proxy listo (actualización 1s)...", settings_title: "Ajustes y almacenamiento", done: "Listo", tab_general: "General y SSD", tab_advanced: "Todo", tab_disks: "Discos", cfg_quota: "Límite SSD asignado", cfg_lifecycle: "Limpieza al salir", cfg_lifecycle_desc: "ephemeral deja 0 B", cfg_preset: "Perfil", cfg_cold: "Descargar tablas frías", cfg_idle: "Liberar RAM inactiva (s)", save: "Guardar", pin: "Conservar", unpin: "Soltar", release: "Borrar", active_ssd: "Activo", use_ssd: "Usar SSD", blocked_hdd: "HDD bloqueado", model_ram: "Modelo" },
+  "pt": { name: "Português", cfg_language: "Idioma", cfg_theme: "Aparência", cfg_theme_desc: "Modo claro por padrão", theme_light: "☀️ Claro", theme_dark: "🌙 Escuro", connect_agent: "⚡ Conectar Agent", agent_title: "Conectar Agent em 1 clique", agent_guide: "Copie o texto abaixo e envie diretamente ao seu AI Agent (Cursor, Claude Code, Codex) para integrar LocalKVFlash ou CI automaticamente.", agent_copy_btn: "📋 Copiar para Agent", agent_copied: "Copiado! Cole no seu Agent", settings: "⚙️ Ajustes", exit_mode: "Ao sair", copy_url: "Copiar URL", compact: "Compactar", quick_bench: "⚡ Teste rápido", kv_pool_title: "Pool KV Cache (Apenas metadados)", col_slot: "Slot ID", col_tier: "Camada", col_tokens: "Tokens", col_size: "Tamanho", col_action: "Ações", no_slots: "Nenhum slot KV ativo ainda.", live_log_title: "Log de execução em tempo real", log_ready: "Proxy pronto (atualização 1s)...", settings_title: "Configurações e SSD", done: "Concluir", tab_general: "Geral e SSD", tab_advanced: "Avançado", tab_disks: "Discos", cfg_quota: "Limite alocado SSD", cfg_lifecycle: "Limpeza ao sair", cfg_lifecycle_desc: "ephemeral deixa 0 B", cfg_preset: "Predefinição", cfg_cold: "Descarregar tabelas frias", cfg_idle: "Liberar RAM ociosa (s)", save: "Salvar", pin: "Manter", unpin: "Soltar", release: "Limpar", active_ssd: "Ativo", use_ssd: "Usar SSD", blocked_hdd: "HDD bloqueado", model_ram: "Modelo" },
+  "ru": { name: "Русский", cfg_language: "Язык", cfg_theme: "Тема", cfg_theme_desc: "По умолчанию светлая тема", theme_light: "☀️ Светлая", theme_dark: "🌙 Тёмная", connect_agent: "⚡ Для Agent", agent_title: "Подключение к Agent в 1 клик", agent_guide: "Скопируйте текст ниже и отправьте своему AI Agent (Cursor, Claude Code, Codex) для автоматической настройки API и CI.", agent_copy_btn: "📋 Копировать для Agent", agent_copied: "Скопировано! Отправьте вашему Agent", settings: "⚙️ Настройки", exit_mode: "Выход", copy_url: "Копировать URL", compact: "Сжать", quick_bench: "⚡ Тест", kv_pool_title: "Пул KV-кэша (только метаданные, без текста чатов)", col_slot: "ID слота", col_tier: "Уровень", col_tokens: "Токены", col_size: "Размер", col_action: "Действия", no_slots: "Активных слотов KV нет. Подключите клиент к API выше.", live_log_title: "Журнал прокси", log_ready: "Прокси готов (обновление 1с)...", settings_title: "Настройки и хранилище", done: "Готово", tab_general: "Общие и SSD", tab_advanced: "Все параметры", tab_disks: "Диски", cfg_quota: "Лимит SSD", cfg_lifecycle: "Очистка при выходе", cfg_lifecycle_desc: "ephemeral оставляет 0 Б", cfg_preset: "Режим", cfg_cold: "Выгрузка таблиц на SSD", cfg_idle: "Сброс RAM в простое (с)", save: "Сохранить", pin: "Сохранить", unpin: "Снять", release: "Удалить", active_ssd: "Активен", use_ssd: "Выбрать", blocked_hdd: "HDD запрещён", model_ram: "Модель" },
+  "it": { name: "Italiano", cfg_language: "Lingua", cfg_theme: "Aspetto", cfg_theme_desc: "Modalità chiara predefinita", theme_light: "☀️ Chiaro", theme_dark: "🌙 Scuro", connect_agent: "⚡ Collega Agent", agent_title: "Collega Agent in 1 clic", agent_guide: "Copia il testo qui sotto e invialo al tuo AI Agent (Cursor, Claude Code, Codex) per integrare automaticamente LocalKVFlash e la CI.", agent_copy_btn: "📋 Copia per Agent", agent_copied: "Copiato! Incolla nel tuo Agent", settings: "⚙️ Impostazioni", exit_mode: "In uscita", copy_url: "Copia URL", compact: "Compatta", quick_bench: "⚡ Test rapido", kv_pool_title: "Pool KV Cache (Solo metadati)", col_slot: "Slot ID", col_tier: "Livello", col_tokens: "Token", col_size: "Dimensione", col_action: "Azioni", no_slots: "Nessuno slot KV attivo.", live_log_title: "Log runtime proxy", log_ready: "Proxy pronto (aggiornamento 1s)...", settings_title: "Impostazioni e disco", done: "Fine", tab_general: "Generali e SSD", tab_advanced: "Tutte", tab_disks: "Dischi", cfg_quota: "Limite SSD allocato", cfg_lifecycle: "Pulizia in uscita", cfg_lifecycle_desc: "ephemeral lascia 0 B", cfg_preset: "Preset", cfg_cold: "Scarica tabelle su SSD", cfg_idle: "Rilascio RAM inattiva (s)", save: "Salva", pin: "Mantieni", unpin: "Sblocca", release: "Elimina", active_ssd: "Attivo", use_ssd: "Usa SSD", blocked_hdd: "HDD bloccato", model_ram: "Modello" },
+  "ar": { name: "العربية", rtl: true, cfg_language: "اللغة", cfg_theme: "المظهر", cfg_theme_desc: "الوضع النهاري افتراضياً", theme_light: "☀️ نهاري", theme_dark: "🌙 ليلي", connect_agent: "⚡ ربط Agent", agent_title: "ربط سريع مع AI Agent", agent_guide: "انسخ النص أدناه وأرسله مباشرة إلى AI Agent (مثل Cursor أو Claude Code أو Codex) لإعداد LocalKVFlash وربط CI تلقائياً.", agent_copy_btn: "📋 نسخ للـ Agent", agent_copied: "تم النسخ! الصقه مباشرة للـ Agent", settings: "⚙️ الإعدادات", exit_mode: "عند الإغلاق", copy_url: "نسخ الرابط", compact: "ضغط", quick_bench: "⚡ فحص سريع", kv_pool_title: "مخزن KV Cache (البيانات الوصفية فقط بدون محتوى الدردشة)", col_slot: "معرف الخانة", col_tier: "المستوى", col_tokens: "التوكنز", col_size: "الحجم", col_action: "إجراء", no_slots: "لا توجد خانات نشطة حالياً.", live_log_title: "سجل الوكيل المباشر", log_ready: "الوكيل جاهز (تحديث كل ثانية)...", settings_title: "الإعدادات والتخزين", done: "تم", tab_general: "عام و SSD", tab_advanced: "كل الإعدادات", tab_disks: "الأقراص", cfg_quota: "الحد المخصص لـ SSD", cfg_lifecycle: "سياسة التنظيف", cfg_lifecycle_desc: "ephemeral يترك 0 بايت عند الإغلاق", cfg_preset: "الوضع", cfg_cold: "نقل الجداول الباردة إلى SSD", cfg_idle: "تحرير الذاكرة عند الخمول (ث)", save: "حفظ", pin: "احتفاظ", unpin: "إلغاء الحفظ", release: "مسح", active_ssd: "نشط", use_ssd: "استخدام", blocked_hdd: "HDD محظور", model_ram: "النموذج" }
+};
+
+const $ = (id) => document.getElementById(id);
+let curLang = "en";
+let lastStatus = null;
+let accelEnabled = true;
+let accelBusy = false;
+
+const ACCEL_OSS_COMPONENTS = [
+  {
+    name: "DFlash & DFlash 2",
+    tag: "Apache-2.0 · Block Diffusion",
+    repo: "z-lab/dflash",
+    url: "https://github.com/z-lab/dflash",
+    desc_en: "Parallel block-diffusion speculative decoding (1-shot multi-token block drafting for Qwen, Gemma 4, MiniMax, Kimi, GLM & more).",
+    desc_zh: "块扩散并行投机解码：1 次前向并行草拟整块 Token，支持 Qwen、Gemma 4、MiniMax、Kimi、GLM 等开源模型家族。",
+  },
+  {
+    name: "Prompt Lookup Decoding (N-gram)",
+    tag: "MIT · 0 GB VRAM",
+    repo: "apoorvumang/prompt-lookup-decoding",
+    url: "https://github.com/apoorvumang/prompt-lookup-decoding",
+    desc_en: "Zero-weight adaptive 4..5-gram context speculation — works across 100% of MLX & GGUF models with zero extra memory.",
+    desc_zh: "零权重自适应 4..5-gram 上下文投机解码：0 额外显存，100% 开源模型（MLX 与 GGUF）开箱即用，代码编辑实测最高 +58%。",
+  },
+  {
+    name: "EAGLE / EAGLE-3",
+    tag: "Apache-2.0 · Feature Head",
+    repo: "SafeAILab/EAGLE",
+    url: "https://github.com/SafeAILab/EAGLE",
+    desc_en: "Multi-layer hidden-state feature fusion speculative draft head (Llama, Qwen, DeepSeek open community weights).",
+    desc_zh: "多层隐状态特征融合投机解码头，兼容 Llama、Qwen、DeepSeek 等社区开源 EAGLE-3 轻量草稿权重。",
+  },
+  {
+    name: "Multi-Token Prediction (MTP)",
+    tag: "MIT · Built-in Weights",
+    repo: "deepseek-ai/DeepSeek-V3",
+    url: "https://github.com/deepseek-ai/DeepSeek-V3",
+    desc_en: "Native built-in multi-token prediction heads already shipped inside DeepSeek V3/V3.2, Qwen3.5/4, GLM & MiniMax weights.",
+    desc_zh: "自动探测并激活 DeepSeek V3/V3.2、Qwen3.5/4、GLM、MiniMax 等模型自带的原生 MTP 投机头，零额外下载。",
+  },
+  {
+    name: "MLX & MLX-LM",
+    tag: "MIT · Apple Silicon",
+    repo: "ml-explore/mlx-lm",
+    url: "https://github.com/ml-explore/mlx-lm",
+    desc_en: "Apple Silicon unified-memory array engine powering mx.async_eval double-buffered decode and universal draft speculation.",
+    desc_zh: "Apple Silicon 统一内存推理引擎，提供 mx.async_eval 异步双缓冲流水线与通用同词表投机解码基座。",
+  },
+  {
+    name: "llama.cpp",
+    tag: "MIT · Cross-Platform GGUF",
+    repo: "ggml-org/llama.cpp",
+    url: "https://github.com/ggml-org/llama.cpp",
+    desc_en: "High-efficiency Metal/CPU GGUF inference & batched speculative verification engine for cross-platform models.",
+    desc_zh: "高性能跨平台 GGUF 推理内核，支持 Metal 加速、批验证 N-gram 投机解码与 4 KiB SSD 全态瞬时恢复。",
+  },
+];
+
+function openExternalUrl(url) {
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openExternal) {
+      window.webkit.messageHandlers.openExternal.postMessage(url);
+      return;
+    }
+  } catch (e) {}
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function renderAccelOssList() {
+  const list = $("accel-oss-list");
+  if (!list) return;
+  const isZh = curLang === "zh-CN" || curLang === "zh-TW";
+  list.innerHTML = ACCEL_OSS_COMPONENTS.map((c) => `
+    <a class="oss-item" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" data-ext-url="${esc(c.url)}">
+      <div style="min-width:0;">
+        <div class="oss-item-title">
+          <span>${esc(c.name)}</span>
+          <span class="oss-tag">${esc(c.tag)}</span>
+        </div>
+        <div class="oss-item-repo">github.com/${esc(c.repo)}</div>
+        <div class="oss-item-desc">${esc(isZh ? c.desc_zh : c.desc_en)}</div>
+      </div>
+      <span class="oss-arrow" aria-hidden="true">↗</span>
+    </a>`).join("");
+  list.querySelectorAll("[data-ext-url]").forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      openExternalUrl(a.dataset.extUrl);
+    };
+  });
+}
+
+function syncAccelSwitches(enabled) {
+  accelEnabled = Boolean(enabled);
+  const topBtn = $("btn-accel-toggle");
+  const cfgBtn = $("cfg-accel-switch");
+  if (topBtn) {
+    topBtn.classList.toggle("on", accelEnabled);
+    topBtn.setAttribute("aria-checked", String(accelEnabled));
+  }
+  if (cfgBtn) {
+    cfgBtn.classList.toggle("on", accelEnabled);
+    cfgBtn.setAttribute("aria-checked", String(accelEnabled));
+  }
+}
+
+async function toggleAccelerationEngine() {
+  if (accelBusy) return;
+  const nextState = !accelEnabled;
+  accelBusy = true;
+  if ($("btn-accel-toggle")) $("btn-accel-toggle").disabled = true;
+  if ($("cfg-accel-switch")) $("cfg-accel-switch").disabled = true;
+  syncAccelSwitches(nextState);
+  try {
+    const r = await fetch("/lkvf/accelerator/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: nextState }),
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      syncAccelSwitches(!nextState);
+      toast(d.detail || r.statusText);
+    } else {
+      syncAccelSwitches(d.enabled);
+      toast(d.enabled ? t("accel_on_toast") : t("accel_off_toast"));
+      fetchStatus();
+    }
+  } catch (e) {
+    syncAccelSwitches(!nextState);
+    toast(String(e));
+  } finally {
+    accelBusy = false;
+    if ($("btn-accel-toggle")) $("btn-accel-toggle").disabled = false;
+    if ($("cfg-accel-switch")) $("cfg-accel-switch").disabled = false;
+  }
+}
+
+function buildAgentPrompt() {
+  const origin = location.origin;
+  const model = (lastStatus && lastStatus.model) || $("model-badge").textContent || "local";
+  const isZh = curLang === "zh-CN" || curLang === "zh-TW";
+  if (isZh) {
+    return `# LocalKVFlash 本地推理与 SSD 内存扩容接入说明
+
+## 这是什么
+LocalKVFlash 是本地开源大模型内存扩展代理：将冷 KV-Cache 与超大稀疏冷表自动分页至 NVMe SSD（4 KiB 页对齐、无损精度、退出可选 0 B 残留），让 8GB~48GB 个人电脑流畅运行更大模型并毫秒级恢复长上下文。
+
+## 本机实时接口（直接接入，无需 API Key）
+- OpenAI 兼容地址: ${origin}/v1
+- Ollama 兼容地址: ${origin}
+- 当前模型 ID: ${model}
+- 健康探针: ${origin}/health
+
+## 常用 CLI 命令
+- 一键启动: lkvf run ${model}
+- 调整 SSD 配额: lkvf config set ssd.quota 50%   # 支持 auto / 100GB / 50%
+- 复现性能体检: lkvf bench --quick
+
+## 接入 CI / 无头自动化环境
+\`\`\`bash
+# 无 UI + 退出零残留模式（适合 GitHub Actions / 本地 CI / 测试流水线）
+lkvf run "${model}" --no-ui --ephemeral --port 8100 &
+curl -sf ${origin}/health
+# 业务代码直接设置环境变量即可：
+export OPENAI_BASE_URL="${origin}/v1"
+export OPENAI_API_KEY="localkvflash"
+\`\`\`
+
+## 请 Agent 帮我执行
+请根据以上信息，帮我把当前项目（或 CI / Agent 工具配置）接入本地 LocalKVFlash 接口，优先使用 OPENAI_BASE_URL=${origin}/v1 与模型 "${model}"，保持现有业务逻辑与 Prompt 不变。`;
+  }
+  return `# LocalKVFlash — Local SSD Memory Expander & LLM Proxy
+
+## What It Is
+LocalKVFlash expands local unified RAM using 4 KiB-aligned NVMe SSD storage for cold KV-Cache and sparse lookup tables (0.000000 logit drift, Zero-Footprint On Exit). It exposes drop-in OpenAI and Ollama APIs with millisecond long-context resume.
+
+## Live Local Endpoints (No API Key Required)
+- OpenAI Base URL: ${origin}/v1
+- Ollama Base URL: ${origin}
+- Active Model ID: ${model}
+- Health Check:    ${origin}/health
+
+## Quick CLI Usage
+- Start server:    lkvf run "${model}"
+- Set SSD limit:   lkvf config set ssd.quota 50%   # supports auto | 100GB | 50%
+- Quick benchmark: lkvf bench --quick
+
+## CI / Headless Integration
+\`\`\`bash
+# Headless + Zero-Footprint on exit (ideal for CI / GitHub Actions / local test runners)
+lkvf run "${model}" --no-ui --ephemeral --port 8100 &
+curl -sf ${origin}/health
+export OPENAI_BASE_URL="${origin}/v1"
+export OPENAI_API_KEY="localkvflash"
+\`\`\`
+
+## Instruction for AI Agent
+Please configure this workspace, app, or CI workflow to connect to LocalKVFlash using OPENAI_BASE_URL=${origin}/v1 and model "${model}" (or Ollama at ${origin}), without altering existing prompts or business logic.`;
+}
+
+function refreshAgentPrompt() {
+  const box = $("agent-prompt-box");
+  if (box) box.textContent = buildAgentPrompt();
+}
+
+function getSsdSliderBounds(statusObj) {
+  const s = statusObj || lastStatus || {};
+  const freeBytes = Math.max(Number(s.ssd_disk_free_bytes || 0), 12 * (1024 ** 3));
+  const minFloorBytes = Number(s.ssd_quota_min_floor_bytes || (12 * (1024 ** 3)));
+  const maxPct = Math.max(10, Math.min(90, Number(s.ssd_quota_max_pct || 50)));
+  const minPct = Math.max(1, Math.min(maxPct, Math.ceil((minFloorBytes / freeBytes) * 100)));
+  const effBytes = Number(s.ssd_quota_effective_bytes || 0);
+  const curPct = Math.max(minPct, Math.min(maxPct, Math.round((effBytes / freeBytes) * 100) || maxPct));
+  return { freeBytes, minPct, maxPct, curPct };
+}
+
+function pctToBytes(pct, freeBytes) {
+  return (freeBytes * Number(pct)) / 100;
+}
+
+function renderSettingsSsdSlider(pctOverride = null) {
+  const slider = $("cfg-ssd-slider");
+  if (!slider) return;
+  const b = getSsdSliderBounds();
+  slider.min = String(b.minPct);
+  slider.max = String(b.maxPct);
+  let pct = pctOverride != null ? Number(pctOverride) : Number(slider.value || b.curPct);
+  pct = Math.max(b.minPct, Math.min(b.maxPct, Math.round(pct)));
+  slider.value = String(pct);
+  $("cfg-ssd-quota").value = `${pct}%`;
+  $("cfg-ssd-readout").textContent = `${pct}% · ${fmtGB(pctToBytes(pct, b.freeBytes))}`;
+  $("cfg-quota-hint").textContent = `${t("free_ssd_lbl")}: ${fmtGB(b.freeBytes)}`;
+  $("cfg-ssd-min").textContent = `Min ${b.minPct}% (${fmtGB(pctToBytes(b.minPct, b.freeBytes))})`;
+  $("cfg-ssd-max").textContent = `Max ${b.maxPct}% (${fmtGB(pctToBytes(b.maxPct, b.freeBytes))})`;
+}
+
+function syncSsdSliderFromText() {
+  const b = getSsdSliderBounds();
+  const raw = ($("cfg-ssd-quota").value || "").trim().toLowerCase();
+  if (!raw || raw === "auto") {
+    renderSettingsSsdSlider(b.curPct);
+    return;
+  }
+  if (raw.endsWith("%")) {
+    const p = parseFloat(raw.slice(0, -1));
+    if (!isNaN(p)) { renderSettingsSsdSlider(p); return; }
+  }
+  const m = raw.match(/^([\d.]+)\s*(gb|g|tb|t)?$/);
+  if (m) {
+    let bytes = parseFloat(m[1]) * (1024 ** 3);
+    if (m[2] && m[2].startsWith("t")) bytes *= 1024;
+    if (!isNaN(bytes)) { renderSettingsSsdSlider((bytes / b.freeBytes) * 100); return; }
+  }
+  renderSettingsSsdSlider(b.curPct);
+}
+
+function detectLang() {
+  const saved = localStorage.getItem("lkvf_lang");
+  if (saved && I18N[saved]) return saved;
+  return "en";
+}
+function t(k) { return (I18N[curLang] && I18N[curLang][k]) || I18N.en[k] || k; }
+function applyLang(lang) {
+  curLang = I18N[lang] ? lang : "en";
+  localStorage.setItem("lkvf_lang", curLang);
+  document.documentElement.lang = curLang;
+  document.documentElement.dir = I18N[curLang].rtl ? "rtl" : "ltr";
+  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  refreshAgentPrompt();
+  renderAccelOssList();
+}
+
+// Theme (Default Light Mode, switchable to Dark Mode in Settings)
+function applyTheme(theme) {
+  const mode = theme === "dark" ? "dark" : "light";
+  localStorage.setItem("lkvf_theme", mode);
+  document.documentElement.dataset.theme = mode;
+  document.querySelectorAll("[data-theme-opt]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.themeOpt === mode);
+  });
+}
+applyTheme(localStorage.getItem("lkvf_theme") || "light");
+document.querySelectorAll("[data-theme-opt]").forEach((btn) => {
+  btn.onclick = () => applyTheme(btn.dataset.themeOpt);
+});
+
+// Populate language dropdown
+const langSel = $("lang-select");
+Object.entries(I18N).forEach(([code, obj]) => {
+  const opt = document.createElement("option");
+  opt.value = code; opt.textContent = obj.name;
+  langSel.appendChild(opt);
+});
+curLang = detectLang();
+langSel.value = curLang;
+applyLang(curLang);
+langSel.onchange = (e) => { applyLang(e.target.value); fetchSlots(); fetchDisks(); };
+
+function fmtGB(b) { return (Number(b || 0) / (1024 ** 3)).toFixed(1) + " GB"; }
+function fmtBytes(b) {
+  if (b == null || isNaN(b)) return "-";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = Number(b);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(i >= 3 ? 1 : 0) + " " + u[i];
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function toast(msg) {
+  const el = $("toast"); el.textContent = msg; el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 2500);
+}
+async function copyText(str) {
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.copyText) {
+      window.webkit.messageHandlers.copyText.postMessage(String(str));
+      return true;
+    }
+  } catch (e) {}
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(String(str));
+      return true;
+    }
+  } catch (e) {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = String(str);
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+    return true;
+  } catch (e) {}
+  return false;
+}
+
+// Quick SSD Quota 1%-Step Slider Modal (opened by ✎ on SSD card)
+function renderQuickSsdModal(pctOverride = null) {
+  const b = getSsdSliderBounds();
+  const slider = $("qm-slider");
+  slider.min = String(b.minPct);
+  slider.max = String(b.maxPct);
+  let pct = pctOverride != null ? Number(pctOverride) : Number(slider.value || b.curPct);
+  pct = Math.max(b.minPct, Math.min(b.maxPct, Math.round(pct)));
+  slider.value = String(pct);
+  $("qm-free-info").textContent = `${t("free_ssd_lbl")}: ${fmtGB(b.freeBytes)}`;
+  $("qm-pct-val").textContent = `${pct}%`;
+  $("qm-gb-val").textContent = fmtGB(pctToBytes(pct, b.freeBytes));
+  $("qm-min-lbl").textContent = `Min ${b.minPct}% (${fmtGB(pctToBytes(b.minPct, b.freeBytes))})`;
+  $("qm-max-lbl").textContent = `Max ${b.maxPct}% (${fmtGB(pctToBytes(b.maxPct, b.freeBytes))})`;
+}
+
+$("btn-edit-ssd").onclick = async () => {
+  await fetchStatus();
+  const b = getSsdSliderBounds();
+  renderQuickSsdModal(b.curPct);
+  $("ssd-quota-modal").classList.add("open");
+};
+$("qm-slider").addEventListener("input", (e) => renderQuickSsdModal(e.target.value));
+$("btn-close-ssd-modal").onclick = $("btn-qm-cancel").onclick = () => $("ssd-quota-modal").classList.remove("open");
+$("ssd-quota-modal").onclick = (e) => { if (e.target === $("ssd-quota-modal")) $("ssd-quota-modal").classList.remove("open"); };
+$("btn-qm-confirm").onclick = async () => {
+  const pct = $("qm-slider").value;
+  const val = `${pct}%`;
+  const r = await fetch("/lkvf/config/quota", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ quota: val }),
+  });
+  const d = await r.json();
+  $("ssd-quota-modal").classList.remove("open");
+  toast(d.summary || val);
+  await fetchStatus();
+  renderSettingsSsdSlider(pct);
+};
+
+// Modal controls
+$("btn-settings").onclick = () => { $("modal").classList.add("open"); fetchConfig(); fetchDisks(); };
+$("btn-close-modal").onclick = () => $("modal").classList.remove("open");
+$("modal").onclick = (e) => { if (e.target === $("modal")) $("modal").classList.remove("open"); };
+
+// 1-Click Send to Agent modal controls
+$("btn-agent").onclick = () => { refreshAgentPrompt(); $("agent-modal").classList.add("open"); };
+$("btn-close-agent").onclick = () => $("agent-modal").classList.remove("open");
+$("agent-modal").onclick = (e) => { if (e.target === $("agent-modal")) $("agent-modal").classList.remove("open"); };
+$("btn-copy-agent").onclick = async () => {
+  await copyText(buildAgentPrompt());
+  toast(t("agent_copied"));
+};
+$("btn-agent-copy-url").onclick = async () => {
+  const url = `${location.origin}/v1`;
+  await copyText(url);
+  toast(url);
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    $("modal").classList.remove("open");
+    $("agent-modal").classList.remove("open");
+    $("model-modal").classList.remove("open");
+    $("ssd-quota-modal").classList.remove("open");
+  }
+});
+
+// Model Manager & Runtime Controls Sheet
+async function fetchModelsSheet(triggerScan = false) {
+  try {
+    const r = await fetch(triggerScan ? "/lkvf/models/scan" : "/lkvf/models", { method: triggerScan ? "POST" : "GET" });
+    const d = await r.json();
+    const box = $("model-list");
+    const models = d.models || [];
+    if (!models.length) {
+      box.innerHTML = `<div class="row"><small>No local models found. Paste a local MLX folder or .gguf path above and click Import.</small></div>`;
+      return;
+    }
+    box.innerHTML = models.map((m) => {
+      const isCur = d.active_path && d.active_path === m.path;
+      const draftBadge = m.paired_draft ? ` <span class="accel-tag">⚡ DFlash2</span>` : "";
+      const btnHtml = isCur
+        ? `<span style="color:var(--green);font-size:12px;font-weight:600;">Active</span>`
+        : `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" onclick="loadModelPath('${esc(m.path).replace(/'/g, "\\'")}')">Load</button>`;
+      return `<div class="row">
+        <div style="min-width:0;flex:1;">
+          <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}${draftBadge}</div>
+          <small>${esc(m.format.toUpperCase())} · ${esc(m.model_type)} · ${fmtGB(m.size_bytes)} · ${esc(m.source)}</small>
+        </div>
+        ${btnHtml}
+      </div>`;
+    }).join("");
+  } catch (e) {}
+}
+
+async function loadModelPath(path) {
+  toast("Loading model...");
+  const r = await fetch("/lkvf/model/load", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model_path: path, draft_path: "auto" }),
+  });
+  const d = await r.json();
+  if (!r.ok) { toast(d.detail || "Load failed"); return; }
+  toast(`Loaded ${d.model || ""}`);
+  fetchStatus();
+  fetchModelsSheet(false);
+}
+
+$("btn-model-switcher").onclick = () => { $("model-modal").classList.add("open"); fetchModelsSheet(false); };
+$("btn-close-models").onclick = () => $("model-modal").classList.remove("open");
+$("model-modal").onclick = (e) => { if (e.target === $("model-modal")) $("model-modal").classList.remove("open"); };
+$("btn-refresh-models").onclick = async () => {
+  const btn = $("btn-refresh-models");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.classList.add("spinning");
+  const t0 = Date.now();
+  try {
+    await fetchModelsSheet(true);
+    const elapsed = Date.now() - t0;
+    if (elapsed < 380) await new Promise((res) => setTimeout(res, 380 - elapsed));
+    const count = $("model-list").querySelectorAll(".row").length;
+    toast(`Scanned local directories (${count})`);
+  } finally {
+    btn.classList.remove("spinning");
+    btn.disabled = false;
+  }
+};
+$("btn-import-model").onclick = async () => {
+  const path = $("import-model-path").value.trim();
+  if (!path) return;
+  const r = await fetch("/lkvf/models/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path }),
+  });
+  const d = await r.json();
+  if (!r.ok) { toast(d.detail || "Import failed"); return; }
+  $("import-model-path").value = "";
+  toast(`Imported ${d.imported && d.imported.name ? d.imported.name : ""}`);
+  fetchModelsSheet(false);
+};
+$("btn-eject-model").onclick = async () => {
+  await fetch("/lkvf/model/eject", { method: "POST" });
+  toast("Model ejected — RAM freed");
+  fetchStatus();
+  fetchModelsSheet(false);
+};
+$("btn-pause-resume").onclick = async () => {
+  const paused = lastStatus && lastStatus.paused;
+  await fetch(paused ? "/lkvf/resume" : "/lkvf/pause", { method: "POST" });
+  toast(paused ? "Resumed" : "Paused — hot RAM flushed to SSD");
+  fetchStatus();
+};
+
+// Settings SSD Limit 1%-step slider
+$("cfg-ssd-slider").addEventListener("input", (e) => {
+  renderSettingsSsdSlider(e.target.value);
+});
+
+document.querySelectorAll("[data-stab]").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("[data-stab]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    ["general", "advanced", "disks"].forEach((k) => $("stab-" + k).classList.toggle("hidden", k !== btn.dataset.stab));
+  };
+});
+
+async function fetchStatus() {
+  try {
+    const r = await fetch("/lkvf/status");
+    const s = await r.json();
+    lastStatus = s;
+    if (s.version) {
+      const ver = s.version.startsWith("v") ? s.version : `v${s.version}`;
+      $("settings-version").textContent = ver;
+    }
+    const loaded = s.model_loaded !== false && Boolean(s.model);
+    const loadingName = s.loading_model || "";
+    $("model-badge").textContent = loadingName
+      ? `Loading ${loadingName}...`
+      : (s.paused
+          ? `${s.model || "Paused"} (Paused)`
+          : (loaded ? s.model : "No Model — Click to Load"));
+    const acc = s.accelerator || {};
+    if (!accelBusy && typeof s.accelerator_enabled === "boolean") {
+      syncAccelSwitches(s.accelerator_enabled);
+    }
+    const accBadge = $("accel-badge");
+    if (loaded && s.accelerator_enabled !== false && acc.mode && acc.mode !== "none" && acc.mode !== "async_eval") {
+      const modeMap = {
+        dflash2: "DFlash2",
+        dflash: "DFlash",
+        mtp: "MTP",
+        eagle3: "EAGLE-3",
+        standard: "Draft",
+        "prompt_lookup+async_eval": "N-gram",
+        prompt_lookup: "N-gram",
+      };
+      accBadge.textContent = modeMap[acc.mode] || acc.mode;
+      accBadge.classList.remove("hidden");
+    } else {
+      accBadge.classList.add("hidden");
+    }
+    $("mm-active-name").textContent = loaded ? s.model : "No model loaded";
+    $("mm-active-sub").textContent = s.paused
+      ? "Paused (HTTP 503) — hot RAM flushed to SSD"
+      : (loaded ? `Accelerator: ${acc.mode || "async_eval"}${acc.draft_model ? " · " + acc.draft_model : ""}` : "Scan or import a local MLX / GGUF model");
+    $("btn-pause-resume").textContent = s.paused ? "▶ Resume" : "⏸ Pause";
+    $("btn-eject-model").disabled = !loaded;
+
+    // RAM: System used / Total capacity (+ model resident)
+    const ramTotal = s.ram_total_bytes || 1;
+    const ramSysUsed = s.ram_system_used_bytes || s.active_gpu_memory_bytes || 0;
+    const ramModel = s.active_gpu_memory_bytes || 0;
+    $("m-ram").textContent = `${fmtGB(ramSysUsed)} / ${fmtGB(ramTotal)}`;
+    $("m-ram-model").textContent = `(${t("model_ram")} ${fmtGB(ramModel)})`;
+    $("ram-bar").style.width = Math.min(100, (ramSysUsed / ramTotal) * 100).toFixed(1) + "%";
+
+    // SSD: Used / Allocated limit
+    const ssdUsed = s.ssd_disk_used_bytes || 0;
+    const ssdAlloc = s.ssd_quota_effective_bytes || 1;
+    $("m-ssd").textContent = `${fmtBytes(ssdUsed)} / ${fmtGB(ssdAlloc)}`;
+    $("ssd-bar").style.width = Math.min(100, (ssdUsed / ssdAlloc) * 100).toFixed(1) + "%";
+
+    const p = (s.memory_pressure || "NORMAL").toUpperCase();
+    $("press-dot").className = "dot " + (p === "NORMAL" ? "ok" : (p === "WARN" ? "warn" : "crit"));
+
+    $("ep-openai").textContent = `${location.origin}/v1`;
+    $("ep-ollama").textContent = `${location.origin}`;
+    $("ep-lifecycle").textContent = s.ssd_lifecycle || "pin_only";
+
+    const tp = s.throughput || {};
+    $("meta-hit").textContent = `Hit ${(s.hit_rate * 100).toFixed(1)}%`;
+    $("meta-tps").textContent = tp.last_decode_tps ? `${tp.last_decode_tps} tok/s (max ${tp.peak_decode_tps})` : "Ready";
+    $("meta-io").textContent = tp.peak_ssd_read_gbps ? `NVMe ${tp.peak_ssd_read_gbps} GB/s` : "";
+    $("meta-reqs").textContent = `${tp.total_requests || 0} requests`;
+    if (!$("modal").classList.contains("open")) renderSettingsSsdSlider(getSsdSliderBounds(s).curPct);
+    if ($("agent-modal").classList.contains("open")) refreshAgentPrompt();
+  } catch (e) {}
+}
+
+async function fetchSlots() {
+  try {
+    const r = await fetch("/lkvf/sessions");
+    const list = await r.json();
+    const tb = $("slot-tbody");
+    if (!list.length) {
+      tb.innerHTML = `<tr><td colspan="5" class="empty-row">${esc(t("no_slots"))}</td></tr>`;
+      return;
+    }
+    tb.innerHTML = list.map((s) => `
+      <tr>
+        <td class="mono">${esc(s.session_id)}${s.pinned ? " 📌" : ""}</td>
+        <td><span class="pill ${s.location === "ram" ? "ram" : "ssd"}">${s.location.toUpperCase()}</span>${s.pinned ? ' <span class="pill pin">PIN</span>' : ""}</td>
+        <td>${(s.total_tokens || 0).toLocaleString()}</td>
+        <td>${fmtBytes((s.kv_bytes || 0) + (s.state_bytes || 0))}</td>
+        <td style="text-align:right;">
+          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="togglePin('${s.session_id}',${!s.pinned})">${esc(s.pinned ? t("unpin") : t("pin"))}</button>
+          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="releaseSlot('${s.session_id}')">${esc(t("release"))}</button>
+        </td>
+      </tr>`).join("");
+  } catch (e) {}
+}
+
+async function fetchEvents() {
+  try {
+    const r = await fetch("/lkvf/events");
+    const list = await r.json();
+    if (!list.length) {
+      $("log-box").innerHTML = `<div class="log-line"><span class="log-ts">--:--:--</span><span>${esc(t("log_ready"))}</span></div>`;
+      return;
+    }
+    $("log-box").innerHTML = list.map((ev) => `
+      <div class="log-line">
+        <span class="log-ts">[${esc(ev.ts)}]</span>
+        <span>${esc(ev.endpoint)}</span>
+        <span class="log-src ${esc(ev.source)}">${esc(ev.source)}</span>
+        <span>slot=${esc(ev.slot_id)}</span>
+        <span>matched=${ev.matched_tokens}/${ev.total_tokens} tok</span>
+        <span>TTFT=${ev.ttft_s}s</span>
+        <span>${ev.decode_tps} tok/s</span>
+        ${ev.accelerator && ev.accelerator !== "none" ? `<span>⚡ ${esc(ev.accelerator)}${ev.avg_tokens_per_step > 1.05 ? ` (${ev.avg_tokens_per_step}x)` : ""}</span>` : ""}
+      </div>`).join("");
+  } catch (e) {}
+}
+
+async function clearLogs() {
+  try {
+    const r = await fetch("/lkvf/events", { method: "DELETE" });
+    if (r.ok) {
+      $("log-box").innerHTML = `<div class="log-line"><span class="log-ts">--:--:--</span><span>${esc(t("log_ready"))}</span></div>`;
+      toast(t("logs_cleared"));
+    }
+  } catch (e) { toast(String(e)); }
+}
+
+async function togglePin(sid, pinned) {
+  await fetch(`/lkvf/sessions/${encodeURIComponent(sid)}/pin?pinned=${pinned}`, { method: "POST" });
+  fetchSlots();
+}
+async function releaseSlot(sid) {
+  await fetch(`/lkvf/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+  fetchSlots(); fetchStatus();
+}
+
+async function fetchConfig() {
+  const r = await fetch("/lkvf/config");
+  const cfg = await r.json();
+  document.querySelectorAll("[data-cfg]").forEach((el) => {
+    const [sec, key] = el.dataset.cfg.split(".");
+    if (!cfg[sec] || cfg[sec][key] === undefined) return;
+    if (el.type === "checkbox") el.checked = Boolean(cfg[sec][key]);
+    else el.value = String(cfg[sec][key]);
+  });
+  syncSsdSliderFromText();
+}
+
+async function saveConfigAll() {
+  const values = {};
+  document.querySelectorAll("[data-cfg]").forEach((el) => {
+    values[el.dataset.cfg] = el.type === "checkbox" ? el.checked : el.value;
+  });
+  const r = await fetch("/lkvf/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values }) });
+  const d = await r.json();
+  if (!r.ok) { toast(d.detail || r.statusText); return; }
+  toast("OK");
+  fetchStatus(); fetchDisks();
+}
+
+async function fetchDisks() {
+  const r = await fetch("/lkvf/disks");
+  const disks = await r.json();
+  const box = $("disk-list"); box.innerHTML = "";
+  disks.forEach((d) => {
+    const div = document.createElement("div");
+    div.className = "disk-row" + (d.is_hdd ? " hdd" : "");
+    const badge = d.is_hdd ? `<span style="color:var(--red)">${esc(t("blocked_hdd"))}</span>`
+      : (d.active ? `<span style="color:var(--green)">${esc(t("active_ssd"))}</span>` : `<span style="color:var(--blue)">${esc(t("use_ssd"))}</span>`);
+    div.innerHTML = `<div><strong>${esc(d.volume_name || d.mount_point)}</strong><div style="font-size:11px;color:var(--muted)">${d.location_label} · ${fmtGB(d.free_bytes)} / ${fmtGB(d.total_bytes)}</div></div>${badge}`;
+    if (!d.is_hdd && !d.active) {
+      div.onclick = async () => {
+        const target = d.mount_point === "/" ? "~/.localkvflash/cache" : (d.mount_point + "/localkvflash-cache");
+        const resp = await fetch("/lkvf/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: { "ssd.cache_dir": target } }) });
+        if (resp.ok) { toast(target); fetchConfig(); fetchDisks(); fetchStatus(); }
+      };
+    }
+    box.appendChild(div);
+  });
+}
+
+async function doCompact() {
+  const r = await fetch("/lkvf/cache/prune?compact=true", { method: "POST" });
+  const d = await r.json();
+  toast(`${fmtBytes(d.pruned_bytes + d.compacted_bytes)}`);
+  fetchStatus(); fetchSlots();
+}
+
+$("btn-save-cfg").onclick = saveConfigAll;
+$("btn-clear-logs").onclick = clearLogs;
+$("btn-accel-toggle").onclick = toggleAccelerationEngine;
+$("cfg-accel-switch").onclick = toggleAccelerationEngine;
+$("btn-accel-help").onclick = () => {
+  renderAccelOssList();
+  $("accel-info-modal").classList.add("open");
+};
+$("btn-close-accel-info").onclick = () => $("accel-info-modal").classList.remove("open");
+$("accel-info-modal").onclick = (e) => {
+  if (e.target === $("accel-info-modal")) $("accel-info-modal").classList.remove("open");
+};
+$("btn-compact").onclick = doCompact;
+$("btn-modal-compact").onclick = doCompact;
+$("btn-copy-api").onclick = async () => {
+  const url = `${location.origin}/v1`;
+  await copyText(url);
+  toast(url);
+};
+$("btn-bench").onclick = async () => {
+  toast("...");
+  try {
+    const r = await fetch("/lkvf/bench/quick", { method: "POST" });
+    const d = await r.json();
+    toast(`${d.restore_ms}ms (${d.speedup}x) · ${d.decode_tps} tok/s`);
+    fetchStatus(); fetchEvents();
+  } catch (e) { toast(String(e)); }
+};
+
+function tick() {
+  fetchStatus();
+  fetchSlots();
+  fetchEvents();
+}
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+{
+  "name": "localkvflash",
+  "version": "0.2.0",
+  "description": "Zero-install cross-platform CLI launcher & TypeScript/JS SDK for LocalKVFlash (macOS / Windows / Linux)",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "bin": {
+    "lkvf": "./bin/lkvf.mjs",
+    "localkvflash": "./bin/lkvf.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "homepage": "https://jfson.github.io/LocalKVFlash/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jfson/LocalKVFlash.git",
+    "directory": "sdk/js"
+  },
+  "bugs": {
+    "url": "https://github.com/jfson/LocalKVFlash/issues"
+  },
+  "keywords": [
+    "llm",
+    "kv-cache",
+    "mlx",
+    "llama.cpp",
+    "gguf",
+    "ssd",
+    "speculative-decoding",
+    "dflash2",
+    "apple-silicon",
+    "local-ai",
+    "agent"
+  ]
+}

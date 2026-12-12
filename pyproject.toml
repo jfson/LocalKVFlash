@@ -1,0 +1,99 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "localkvflash"
+version = "0.2.0"
+description = "Expand your laptop's unified RAM for local LLMs — 4 KiB NVMe SSD KV-Cache SDK, CLI & 6-tier lossless speculative engine (macOS / Windows / Linux)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+keywords = [
+    "llm",
+    "kv-cache",
+    "ssd",
+    "mlx",
+    "llama-cpp",
+    "apple-silicon",
+    "local-ai",
+    "speculative-decoding",
+    "dflash2",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.26.0",
+    "psutil>=6.0.0",
+    "pyyaml>=6.0",
+    "rich>=13.7.0",
+    "tomlkit>=0.13.0",
+    "typer>=0.12.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.9.0",
+    "safetensors>=0.4.5",
+    "huggingface-hub>=0.25.0",
+    "httpx>=0.27.0",
+]
+
+[project.urls]
+Homepage = "https://jfson.github.io/LocalKVFlash/"
+Repository = "https://github.com/jfson/LocalKVFlash"
+Issues = "https://github.com/jfson/LocalKVFlash/issues"
+
+[project.optional-dependencies]
+mlx = [
+    "mlx>=0.30.0",
+    "mlx-lm>=0.32.0",
+]
+llama-cpp = [
+    "llama-cpp-python>=0.3.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+localkvflash = "localkvflash.cli:main"
+lkvf = "localkvflash.cli:main"
+lkvf-sdk = "localkvflash.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["sdk/src/localkvflash"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"sdk/profiles" = "localkvflash/profiles"
+"app/webui/index.html" = "localkvflash/server/webui/index.html"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/sdk/src",
+    "/sdk/profiles",
+    "/app/webui/index.html",
+    "/README.md",
+    "/README_CN.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["sdk/tests"]
+pythonpath = ["sdk/src"]
+addopts = "-q"

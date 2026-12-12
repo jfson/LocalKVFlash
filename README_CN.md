@@ -1,0 +1,128 @@
+<div align="center">
+
+<img src="assets/logo.svg" alt="LocalKVFlash Logo" width="96" height="96" />
+
+# LocalKVFlash
+
+**为你的 Mac/PC 部署本地模型提速可达 `120 tok/s`（比肩商业 API），让可用统一内存突破物理运存上限！**
+
+<p>
+  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.2.0-111111?style=flat-square" alt="Release v0.2.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT"></a>
+  <img src="https://img.shields.io/badge/macOS%20(MLX)%20%7C%20Windows%20%7C%20Linux-111111?style=flat-square" alt="Platforms">
+  <img src="https://img.shields.io/badge/权重误差-0.000000-111111?style=flat-square" alt="0 权重压缩">
+  <img src="https://img.shields.io/badge/退出残留-0%20B-111111?style=flat-square" alt="退出 0 残留">
+</p>
+
+[English](README.md) · **简体中文** · [官网](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [桌面端 (`app/`)](app/)
+
+</div>
+
+---
+
+> **灵感来源** — 核心 NVMe KV-Cache 存算协同架构直接受启发于 **MiniMax MFlashKV**（[`MiniMax-AI/MFlashKV`](https://github.com/MiniMax-AI/MFlashKV) · [arXiv:2612.11484](https://arxiv.org/abs/2612.11484) · [论文 PDF](https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf)），将其重构落地到 16–48 GB 个人电脑。基于 [Typer](https://github.com/fastapi/typer)、[Rich](https://github.com/Textualize/rich)、[MLX-LM](https://github.com/ml-explore/mlx-lm) 与 [llama.cpp](https://github.com/ggml-org/llama.cpp) 构建。
+
+## 快速开始（CLI · SDK · 桌面端）
+
+```bash
+# NPM 零安装 CLI（macOS / Windows / Linux 自动配置隔离环境）
+npx localkvflash run -d           # 启动 OpenAI (:8100/v1) & Ollama (:8100) 代理
+npx localkvflash status --json    # 实时查看内存 / SSD / 加速状态
+npx localkvflash accel on | off   # 实时开关 6 层无损加速引擎
+```
+
+```bash
+# Python SDK & CLI
+pip install "localkvflash[mlx]"        # Apple Silicon macOS
+pip install "localkvflash[llama-cpp]"  # Windows / Linux (GGUF)
+```
+
+<details>
+<summary><b>3 行 Python SDK（<code>FlashKVPool</code>）与 TypeScript SDK（<code>LocalKVFlashClient</code>）</b></summary>
+
+```python
+from localkvflash import FlashKVPool
+
+with FlashKVPool(ssd_quota="auto", lifecycle="ephemeral") as pool:
+    match = pool.restore("sess-1", model_fp, prompt_tokens, make_cache)
+    pool.persist("sess-1", model_fp, full_tokens, match.prompt_cache)
+# 退出自动清空临时 SSD 池至 0 B。
+```
+
+```ts
+import { LocalKVFlashClient } from "localkvflash";
+
+const client = new LocalKVFlashClient("http://127.0.0.1:8100");
+const res = await client.chat({ messages: [{ role: "user", content: "Hello" }] });
+console.log(res.choices[0].message.content, res.lkvf);
+```
+
+</details>
+
+## 核心实测 Benchmark（Apple M4 Pro 48GB · 正式 HTTP 接口）
+
+| 核心维度 | 真机实测数据 |
+| :--- | :--- |
+| **统一内存突破运存上限** | **16 GB → `28–60 GB`（`2.3×–5.0×`）** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · 退出残留 **`0 B`** |
+| **比肩商业 API 速度** | **`118.4 tok/s`** MLX（`+47%`，0 显存）· **`110.8 tok/s`** GGUF（`+58%`）· **`102.3 tok/s`** 35B+DFlash2 · **`28.9×–313.7×`** 秒级恢复 |
+| **零二次压缩权重** | **`0.000000` 精度误差** — 32 GB Mac 直接越级跑 `Qwen4-35B-QAT-5.2bit`（`33.90 → 21.98 GiB`，**立省 `11.92 GiB`**） |
+
+<details>
+<summary><b>展开 4 档位完整对照表（16 GB / 24 GB / 32 GB / 48 GB · MLX &amp; GGUF vs LM Studio）</b></summary>
+
+| 档位 | 模型 | LM Studio | **LocalKVFlash** | Agent 共享 | 8K 恢复 | 等效内存 | 退出 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :-: |
+| **16 GB** | `Qwen3-4B` (MLX) | `76–80.6 t/s` | **`118.4 t/s`** (`+47%`) | **`40.2×`** (`0.14s`) | **`51.1×`** (`0.31s`) | **`28–60 GB`** | `0 B` |
+| **16 GB** | `Qwen3-4B` (GGUF) | `~70.3 t/s` | **`110.8 t/s`** (`+58%`) | **`28.9×`** (`0.18s`) | **`36.4×`** (`0.40s`) | **`28–60 GB`** | `0 B` |
+| **24 GB** | `Gemma4-26B` (MLX) | `62.9 t/s` | **`70.0 t/s`** (`+11%`) | **`30.1×`** (`0.22s`) | **`73.8×`** (`0.24s`) | **`42–66 GB`** | `0 B` |
+| **24 GB** | `Qwen3-30B` (MLX) | `71–73.3 t/s` | **`81.6 t/s`** (`+11%`) | **`31.9×`** (`0.18s`) | **`33.0×`** (`0.51s`) | **`42–66 GB`** | `0 B` |
+| **32 GB** | `Qwen4-35B + DFlash2` | OOM | **`102.3 t/s`** 峰值 | **`38.5×`** (`0.17s`) | **`40.2×`** (`0.44s`) | **`68–84 GB`** | `0 B` |
+| **48 GB** | `Qwen4-35B + DFlash2` | `40.6 t/s` | **`102.3 t/s`** 峰值 | **`313.7×`** (64K) | **`42.5×`** (`0.42s`) | **`96 GB`** | `0 B` |
+
+</details>
+
+## 核心原理
+
+```text
+桌面端 / CLI / Agent ─▶ OpenAI (:8100/v1) & Ollama (:8100) ─▶ 6 层无损投机加速引擎
+                                    │
+           ┌────────────────────────┼────────────────────────┐
+           ▼                        ▼                        ▼
+      热内存工作集             超大冷表按需直读            4 KiB NVMe 池 + Radix 树
+    (当前活跃会话 KV)       (省 11.92 GiB · 0 精度误差)   (F_NOCACHE · 退出 0 B 残留)
+```
+
+- **4 KiB 直通 NVMe 分页池（`F_NOCACHE` / `O_DIRECT`）** — 绕过系统页缓存防内存翻倍，并发恢复最高 `4.93 GiB/s`，内置智能 LRU 配额（`16–48 GB`）。
+- **无损冷表卸载** — 按行直读 `safetensors` 巨大稀疏词表/PLE 层，绝不二次压缩权重（`0.000000` 误差）。
+- **Radix 前缀树与混合状态断点** — 跨会话秒级共享 Agent `System+Tools`（`0.14s`），通吃 KV / SWA / MLA / DeltaNet / GGUF。
+- **退出零残留（`0 B`）** — 默认 `ephemeral` 模式，关闭软件瞬间归还 100% 内存与 SSD 空间。
+
+## 6 层自动开源加速器
+
+按模型自动探测并无损叠加，全面适配 **Qwen、DeepSeek、MiniMax、GLM、Gemma、Llama**（支持顶部实时一键开关）：
+
+| # | 加速组件 | 额外显存 | 上游开源仓库 |
+| :-: | :--- | :---: | :--- |
+| 1 | **DFlash 2 & DFlash v1**（8–16 token 块扩散草稿） | ~0.5–1.5 GB | [`z-lab/dflash`](https://github.com/z-lab/dflash) |
+| 2 | **模型内置原生 MTP**（DeepSeek / Qwen / GLM / MiniMax） | **0 GB** | [`deepseek-ai/DeepSeek-V3`](https://github.com/deepseek-ai/DeepSeek-V3) |
+| 3 | **EAGLE-3**（多层隐藏特征头 + `d2t` 映射） | ~0.3–0.6 GB | [`SafeAILab/EAGLE`](https://github.com/SafeAILab/EAGLE) |
+| 4 | **受保护小草稿模型**（`draft_active ≤ 25% target`） | ~0.4–1.0 GB | [`ml-explore/mlx-lm`](https://github.com/ml-explore/mlx-lm) |
+| 5 | **自适应 4..5-gram Prompt Lookup**（MLX + GGUF 全通吃） | **0 GB** | [`apoorvumang/prompt-lookup-decoding`](https://github.com/apoorvumang/prompt-lookup-decoding) |
+| 6 | **`mx.async_eval` 异步流水线**（Apple Silicon MLX） | **0 GB** | [`ml-explore/mlx-lm`](https://github.com/ml-explore/mlx-lm) |
+
+## 目录结构
+
+- **[`sdk/`](sdk/)** — Python 核心引擎（`localkvflash`）、`lkvf` CLI、YAML 模型配置、单测与 npm CLI / TS SDK（`sdk/js/`）。
+- **[`app/`](app/)** — 原生 macOS Apple Silicon 客户端（`.dmg`）、苹果极简风控制台（12 语言、黑白主题、实时监控、一键接入 Agent）、Windows / Linux 启动器。
+- **[`site/`](site/)** — 极简黑白科技风官网 → [jfson.github.io/LocalKVFlash](https://jfson.github.io/LocalKVFlash/)。
+
+## Release 版本下载
+
+| 版本 | 平台 | 产物 | 安装方式 |
+| :--- | :--- | :--- | :--- |
+| **v0.2.0** | **macOS Apple Silicon** | [`LocalKVFlash-0.2.0-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0) | 拖入 `/Applications` |
+| **v0.2.0** | **Windows 10 / 11** | [`LocalKVFlash-0.2.0-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0) | 运行 `launch_localkvflash.ps1` |
+| **v0.2.0** | **Linux x64 / arm64** | [`LocalKVFlash-0.2.0-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0) | 运行 `./install_linux.sh` |
+| **v0.2.0** | **Python SDK & npm CLI** | [`localkvflash-0.2.0`（`.whl` / `.tgz`）](https://github.com/jfson/LocalKVFlash/releases/tag/v0.2.0) | `npx localkvflash` / `pip install` |
+
+MIT © [Jfson Sun](https://github.com/jfson)
