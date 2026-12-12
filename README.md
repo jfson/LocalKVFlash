@@ -22,7 +22,7 @@ Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD 
 
 ---
 
-> **Inspiration** — Directly inspired by **MiniMax MFlashKV** ([`MiniMax-AI/MFlashKV`](https://github.com/MiniMax-AI/MFlashKV) · [arXiv:2612.11484](https://arxiv.org/abs/2612.11484) · [Paper PDF](https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf)), bringing NVMe storage-compute KV co-design to 16–48 GB personal computers. Built on [Typer](https://github.com/fastapi/typer), [Rich](https://github.com/Textualize/rich), [MLX-LM](https://github.com/ml-explore/mlx-lm), and [llama.cpp](https://github.com/ggml-org/llama.cpp).
+> **Inspiration** — Directly inspired by **MiniMax MFlashKV** ([`MiniMax-AI/MFlashKV`](https://github.com/MiniMax-AI/MFlashKV) · [arXiv:2612.11484](https://arxiv.org/abs/2612.11484) · [Paper PDF](https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf)), bringing NVMe storage-compute KV co-design to 16–48 GB+ personal computers. Built on [Typer](https://github.com/fastapi/typer), [Rich](https://github.com/Textualize/rich), [MLX-LM](https://github.com/ml-explore/mlx-lm), and [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
 ## Quick Start (CLI · SDK · App)
 

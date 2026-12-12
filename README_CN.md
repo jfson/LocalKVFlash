@@ -22,7 +22,7 @@
 
 ---
 
-> **灵感来源** — 核心 NVMe KV-Cache 存算协同架构直接受启发于 **MiniMax MFlashKV**（[`MiniMax-AI/MFlashKV`](https://github.com/MiniMax-AI/MFlashKV) · [arXiv:2612.11484](https://arxiv.org/abs/2612.11484) · [论文 PDF](https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf)），将其重构落地到 16–48 GB 个人电脑。基于 [Typer](https://github.com/fastapi/typer)、[Rich](https://github.com/Textualize/rich)、[MLX-LM](https://github.com/ml-explore/mlx-lm) 与 [llama.cpp](https://github.com/ggml-org/llama.cpp) 构建。
+> **灵感来源** — 核心 NVMe KV-Cache 存算协同架构直接受启发于 **MiniMax MFlashKV**（[`MiniMax-AI/MFlashKV`](https://github.com/MiniMax-AI/MFlashKV) · [arXiv:2612.11484](https://arxiv.org/abs/2612.11484) · [论文 PDF](https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf)），将其重构落地到 16–48 GB+ 个人电脑。基于 [Typer](https://github.com/fastapi/typer)、[Rich](https://github.com/Textualize/rich)、[MLX-LM](https://github.com/ml-explore/mlx-lm) 与 [llama.cpp](https://github.com/ggml-org/llama.cpp) 构建。
 
 ## 快速开始（CLI · SDK · 桌面端）
 
