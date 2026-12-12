@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-latest, windows-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +27,7 @@ jobs:
           python -m pip install -e ".[dev]"
       - name: Run unit tests (core, API, config, radix, slab, runtime, top10)
         run: |
-          pytest -v -k "not test_accelerators_full"
+          pytest -v
       - name: Verify Python sdist & wheel build
         run: |
           python -m build --outdir dist .

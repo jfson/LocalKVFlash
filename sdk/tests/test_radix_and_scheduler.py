@@ -2,8 +2,10 @@
 
 from pathlib import Path
 
-import mlx.core as mx
-from mlx_lm.models.cache import ArraysCache, CacheList, KVCache, QuantizedKVCache
+import pytest
+
+mx = pytest.importorskip("mlx.core")
+from mlx_lm.models.cache import ArraysCache, CacheList, KVCache, QuantizedKVCache  # noqa: E402
 
 from localkvflash.config import LFConfig
 from localkvflash.core.scheduler import TieredCacheScheduler

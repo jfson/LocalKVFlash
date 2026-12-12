@@ -8,11 +8,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-import mlx.core as mx
-import mlx.nn as nn
 import pytest
 from fastapi.testclient import TestClient
-from mlx_lm.models.cache import KVCache, RotatingKVCache
+
+mx = pytest.importorskip("mlx.core")
+import mlx.nn as nn  # noqa: E402
+from mlx_lm.models.cache import KVCache, RotatingKVCache  # noqa: E402
 
 from localkvflash.backends.accelerators import (
     DFlash2Accelerator,
