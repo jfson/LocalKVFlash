@@ -6,6 +6,8 @@
 
 **为你的 Mac/PC 部署本地模型提速可达 `120 tok/s`（比肩商业 API），让可用统一内存突破物理运存上限！**
 
+本地跑 AI，电脑不再卡顿。LocalKVFlash 借用电脑空闲固态硬盘（SSD）充当临时“扩容内存”，让 16GB / 24GB 笔记本也能流畅跑动原本装不下的大参数开源模型；跑模型的同时刷网页、办公、写代码照样丝滑，关掉软件瞬间自动清空，不占电脑一丁点空间。
+
 <p>
   <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.2.0-111111?style=flat-square" alt="Release v0.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT"></a>
@@ -64,7 +66,7 @@ console.log(res.choices[0].message.content, res.lkvf);
 | 核心维度 | 真机实测数据 |
 | :--- | :--- |
 | **统一内存突破运存上限** | **16 GB → `28–60 GB`（`2.3×–5.0×`）** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · 退出残留 **`0 B`** |
-| **跑模型不抢日常工作内存** | **将冷表与 KV 内存负载迁移至 SSD** — 系统内存保持 `NORMAL` 零压力，Chrome / IDE / Docker 多开照样丝滑，关闭瞬归 `0 B` |
+| **跑大模型不影响日常工作** | **电脑不再卡顿爆内存** — 系统内存保持 `NORMAL` 轻松状态，刷网页 / 办公 / 多开软件照样丝滑，关闭瞬间自动清零 |
 | **比肩商业 API 速度** | **`118.4 tok/s`** MLX（`+47%`，0 显存）· **`110.8 tok/s`** GGUF（`+58%`）· **`102.3 tok/s`** 35B+DFlash2 · **`28.9×–313.7×`** 秒级恢复 |
 | **零二次压缩权重** | **`0.000000` 精度误差** — 32 GB Mac 直接越级跑 `Qwen4-35B-QAT-5.2bit`（`33.90 → 21.98 GiB`，**立省 `11.92 GiB`**） |
 

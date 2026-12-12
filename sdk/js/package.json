@@ -1,7 +1,7 @@
 {
   "name": "localkvflash",
   "version": "0.2.0",
-  "description": "Zero-install cross-platform CLI launcher & TypeScript/JS SDK for LocalKVFlash (macOS / Windows / Linux)",
+  "description": "Run local LLMs on your Mac/PC at up to 120 tok/s (rivaling commercial APIs) — expanding unified memory beyond physical RAM with zero impact on daily work.",
   "license": "MIT",
   "type": "module",
   "main": "./src/index.mjs",

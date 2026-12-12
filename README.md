@@ -6,6 +6,8 @@
 
 **Run local LLMs on your Mac/PC at up to `120 tok/s` (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.**
 
+Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD space as instant memory headroom so 16GB/24GB laptops smoothly run big open-source models while your browser, editor, and daily apps stay fast — and frees 100% of that space the moment you close it.
+
 <p>
   <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.2.0-111111?style=flat-square" alt="Release v0.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT"></a>
@@ -64,7 +66,7 @@ console.log(res.choices[0].message.content, res.lkvf);
 | Pillar | Real-Machine Result |
 | :--- | :--- |
 | **Unified Memory Expansion** | **16 GB → `28–60 GB` (`2.3×–5.0×`)** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · Exit residue **`0 B`** |
-| **Zero Impact on Daily Work** | **Offloads KV & cold-table load to NVMe SSD** — keeps RAM in `NORMAL` pressure so Chrome, IDE & Docker stay silky smooth (`0 B` on exit) |
+| **Zero Impact on Daily Work** | **Run local AI without lag** — keeps system RAM in `NORMAL` state so your browser, editor & daily apps stay smooth (0 B left on close) |
 | **Near-API Speed** | **`118.4 tok/s`** MLX (`+47%`, 0 VRAM) · **`110.8 tok/s`** GGUF (`+58%`) · **`102.3 tok/s`** 35B+DFlash2 · **`28.9×–313.7×`** KV restore |
 | **Zero Weight Compression** | **`0.000000` logit drift** — 32 GB Mac unlocks `Qwen4-35B-QAT-5.2bit` (`33.90 → 21.98 GiB`, **`-11.92 GiB`**) |
 

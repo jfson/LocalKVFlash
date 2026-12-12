@@ -1209,7 +1209,7 @@
         </p>
 
         <p class="hero-desc" data-i18n="hero.desc">
-          Break low-memory limits without re-quantizing weights. LocalKVFlash combines 4 KiB NVMe SSD KV-cache paging, cold sparse-table offload, and a 6-tier lossless speculative engine — leaving strictly 0 B on disk when you quit.
+          Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD space as instant memory headroom so 16GB/24GB laptops smoothly run big open-source models while your browser, editor, and daily apps stay fast — and frees 100% of that space the moment you close it.
         </p>
 
         <div class="hero-ctas">
@@ -1334,7 +1334,7 @@
         </div>
         <div class="pillar-num">NORMAL</div>
         <div class="pillar-title" data-i18n="p4.title">Work Uninterrupted</div>
-        <p class="pillar-sub" data-i18n="p4.sub">Offloads KV &amp; cold-table memory load onto NVMe SSD so Chrome, IDE &amp; Docker stay silky smooth — 0 B left on exit.</p>
+        <p class="pillar-sub" data-i18n="p4.sub">Run big local models without slowing down your Mac or PC — your browser, editor &amp; daily apps stay smooth, with 0 B left when closed.</p>
       </div>
     </section>
 
@@ -1458,7 +1458,7 @@
     <section id="architecture" class="block">
       <div class="section-head">
         <div>
-          <div class="section-kicker" data-i18n="arch.kicker">02 / Inspiration &amp; Core Architecture</div>
+          <div class="section-kicker" data-i18n="arch.kicker">02 / For Developers · Architecture &amp; Principles</div>
           <h2 class="section-title" data-i18n="arch.title">Storage-compute co-design for personal hardware</h2>
         </div>
         <p class="section-note" data-i18n="arch.note">
@@ -1789,7 +1789,7 @@
         "hero.eyebrow": "Inspired by MiniMax MFlashKV · MIT Open Source",
         "hero.h1": "Up to 120 tok/s. Unified RAM beyond physical limits.",
         "hero.speed": "Run local LLMs on your Mac/PC at up to <strong>120 tok/s</strong> (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.",
-        "hero.desc": "Break low-memory limits without re-quantizing weights. LocalKVFlash combines 4 KiB NVMe SSD KV-cache paging, cold sparse-table offload, and a 6-tier lossless speculative engine — leaving strictly 0 B on disk when you quit.",
+        "hero.desc": "Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD space as instant memory headroom so 16GB/24GB laptops smoothly run big open-source models while your browser, editor, and daily apps stay fast — and frees 100% of that space the moment you close it.",
         "hero.ctaApp": "Download Desktop App",
         "hero.ctaSdk": "SDK & CLI on GitHub ↗",
         "hero.copy": "Copy",
@@ -1801,7 +1801,7 @@
         "p3.title": "Zero Weight Re-Quantization",
         "p3.sub": "Bit-exact native weights (max_logit_diff = 0). Unlocks Qwen4-35B-QAT-5.2bit on a 32 GB Mac by saving 11.92 GiB.",
         "p4.title": "Work Uninterrupted",
-        "p4.sub": "Offloads KV & cold-table memory load onto NVMe SSD so Chrome, IDE & Docker stay silky smooth — 0 B left on exit.",
+        "p4.sub": "Run big local models without slowing down your Mac or PC — your browser, editor & daily apps stay smooth, with 0 B left when closed.",
         "bench.kicker": "01 / Real-Machine Telemetry",
         "bench.title": "Measured across 16 GB to 48 GB laptops",
         "bench.nativeCap": "Physical GPU/LLM RAM Ceiling",
@@ -1817,7 +1817,7 @@
         "tbl.decode": "Accelerated Decode",
         "tbl.restore": "Context Restore",
         "tbl.exit": "On Exit",
-        "arch.kicker": "02 / Inspiration & Core Architecture",
+        "arch.kicker": "02 / For Developers · Architecture & Principles",
         "arch.title": "Storage-compute co-design for personal hardware",
         "arch.note": "Built on Typer, Rich, MLX-LM, and llama.cpp — bringing cluster-grade NVMe KV-cache engineering to everyday laptops.",
         "insp.title": "Direct Inspiration: MiniMax MFlashKV",
@@ -1857,7 +1857,7 @@
         "hero.eyebrow": "灵感源自 MiniMax MFlashKV · MIT 开源协议",
         "hero.h1": "本地部署可达 120 tok/s，统一内存突破运存上限。",
         "hero.speed": "为你的 Mac/PC 部署本地模型提速可达 <strong>120 tok/s</strong>（比肩商业 API），让可用统一内存突破物理运存上限！",
-        "hero.desc": "不二次压缩模型权重，彻底打破低内存笔记本的本地大模型上限。LocalKVFlash 融合 4 KiB NVMe 分页、稀疏冷表卸载与 6 层无损投机加速，软件退出瞬间 0 B 零残留。",
+        "hero.desc": "本地跑 AI，电脑不再卡顿。LocalKVFlash 借用空闲固态硬盘（SSD）充当临时「扩容内存」，让 16GB / 24GB 笔记本也能流畅跑动原本装不下的大参数开源模型；同时刷网页、办公、写代码照样丝滑，关掉软件瞬间自动清空，不占一丁点空间。",
         "hero.ctaApp": "下载桌面客户端",
         "hero.ctaSdk": "前往 GitHub SDK ↗",
         "hero.copy": "复制",
@@ -1868,8 +1868,8 @@
         "p2.sub": "代码编辑生成 118.4 tok/s（MLX +47%）/ 110.8 tok/s（GGUF +58%）/ 35B+DFlash2 102.3 tok/s，上下文 313.7× 秒级恢复。",
         "p3.title": "零二次压缩模型权重",
         "p3.sub": "比特级原样精度（max_logit_diff = 0.000000），32 GB Mac 立省 11.92 GiB 内存直接解锁 Qwen4-35B-QAT-5.2bit。",
-        "p4.title": "跑模型不抢日常工作内存",
-        "p4.sub": "将冷表与海量上下文负载平滑迁移至 SSD，让浏览器、IDE 与日常办公全程丝滑不卡顿，关闭即刻 0 B 归还。",
+        "p4.title": "跑大模型不影响日常工作",
+        "p4.sub": "本地运行大参数模型也不拖慢电脑，刷网页、写代码、多开办公软件照样丝滑，关闭瞬间 0 B 自动归还。",
         "bench.kicker": "01 / 真机实测遥测",
         "bench.title": "覆盖 16 GB 至 48 GB 笔记本实测数据",
         "bench.nativeCap": "原生可用 GPU / 模型内存上限",
@@ -1885,7 +1885,7 @@
         "tbl.decode": "投机加速生成速度",
         "tbl.restore": "长上下文恢复",
         "tbl.exit": "退出残留",
-        "arch.kicker": "02 / 灵感来源与核心原理",
+        "arch.kicker": "02 / 面向开发者 · 核心架构与原理",
         "arch.title": "将集群级存算协同带给每一台个人电脑",
         "arch.note": "基于 Typer、Rich、MLX-LM 与 llama.cpp 构建，无需重下模型即可直接接管本机开源模型库。",
         "insp.title": "核心灵感来源：MiniMax MFlashKV",

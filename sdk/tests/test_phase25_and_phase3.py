@@ -367,6 +367,8 @@ def test_llama_cpp_backend_gguf_ssd_roundtrip(tmp_path: Path):
     cfg = LFConfig()
     cfg.ssd.cache_dir = str(tmp_path / "gguf_cache")
     cfg.ssd.direct_io = False
+    cfg.ssd.require_ssd = False
+    cfg.ssd.reserve_free = "0"
     cfg.memory.idle_ram_reclaim_seconds = 0
 
     b = LlamaCppBackend(config=cfg, llama_cls=_FakeLlama)
