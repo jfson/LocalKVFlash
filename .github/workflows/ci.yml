@@ -80,9 +80,9 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "app/windows/launch_localkvflash.ps1"), [ref]$null, [ref]$errors) | Out-Null
           if ($errors.Count -gt 0) { $errors | Format-Table; exit 1 }
           Write-Host "PowerShell launcher syntax OK!"
-      - name: Install prebuilt llama-cpp-python (CPU wheel for Windows/Linux/macOS E2E)
+      - name: Install prebuilt llama-cpp-python (universal py3-none wheel for Windows/Linux/macOS E2E)
         run: |
-          python -m pip install --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu "llama-cpp-python==0.3.19"
+          python -m pip install --only-binary llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu "llama-cpp-python>=0.3.38"
       - name: Run real GGUF inference + SSD KV offload/restore + 0 B exit E2E
         shell: python
         run: |
