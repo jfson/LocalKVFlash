@@ -17,7 +17,7 @@ APP_DST = Path("/Applications/LocalKVFlash.app")
 VENV_PY = SDK_DIR / ".venv" / "bin" / "python"
 if not VENV_PY.exists():
     VENV_PY = ROOT / ".venv" / "bin" / "python"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 
 def run(cmd: list[str]) -> None:

@@ -22,6 +22,8 @@ LocalKVFlash does not bundle model weights. Download any open-source MLX (Mac) o
 
 ## Core Benchmarks (Apple M4 Pro 48GB · Formal HTTP API)
 
+![LocalKVFlash Real-Machine Benchmark Telemetry vs LM Studio](https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/hf-chart-overview.png)
+
 | Pillar | Real-Machine Result |
 | :--- | :--- |
 | **Unified Memory Expansion** | **16 GB → `28–60 GB` (`2.3×–5.0×`)** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · Exit residue **`0 B`** |
