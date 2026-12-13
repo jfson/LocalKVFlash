@@ -147,11 +147,13 @@ function bootstrapManagedVenv() {
     return false;
   };
 
+  const extraIndex = IS_MAC_ARM64 ? [] : ["--extra-index-url", "https://abetlen.github.io/llama-cpp-python/whl/cpu"];
+
   if (commandExists("uv")) {
     const mk = spawnSync("uv", ["venv", venvDir, "--python", "3.12"], { stdio: "inherit" });
     if (mk.status === 0) {
       const py = venvPython(venvDir);
-      if (installWith((spec) => ["uv", ["pip", "install", "--python", py, spec]], py)) {
+      if (installWith((spec) => ["uv", ["pip", "install", "--python", py, ...extraIndex, spec]], py)) {
         return { cmd: py, prefix: ["-m", "localkvflash.cli"] };
       }
     }
@@ -163,7 +165,8 @@ function bootstrapManagedVenv() {
     const mk = spawnSync(pyCmd, ["-m", "venv", venvDir], { stdio: "inherit" });
     if (mk.status === 0) {
       const py = venvPython(venvDir);
-      if (installWith((spec) => [py, ["-m", "pip", "install", "--upgrade", spec]], py)) {
+      const pipExtra = IS_MAC_ARM64 ? [] : ["--prefer-binary", ...extraIndex];
+      if (installWith((spec) => [py, ["-m", "pip", "install", "--upgrade", ...pipExtra, spec]], py)) {
         return { cmd: py, prefix: ["-m", "localkvflash.cli"] };
       }
     }

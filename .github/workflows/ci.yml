@@ -80,3 +80,26 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "app/windows/launch_localkvflash.ps1"), [ref]$null, [ref]$errors) | Out-Null
           if ($errors.Count -gt 0) { $errors | Format-Table; exit 1 }
           Write-Host "PowerShell launcher syntax OK!"
+      - name: Install prebuilt llama-cpp-python (CPU wheel for Windows/Linux/macOS E2E)
+        run: |
+          python -m pip install --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu "llama-cpp-python==0.3.19"
+      - name: Run real GGUF inference + SSD KV offload/restore + 0 B exit E2E
+        shell: python
+        run: |
+          import os, subprocess, sys, tempfile, urllib.request
+          from pathlib import Path
+
+          tmp_dir = Path(tempfile.mkdtemp(prefix="lkvf-gguf-ci-"))
+          model_path = tmp_dir / "stories15M-q4_0.gguf"
+          url = "https://huggingface.co/ggml-org/tiny-llamas/resolve/main/stories15M-q4_0.gguf"
+          print(f"Downloading tiny public GGUF test model -> {model_path} ...")
+          req = urllib.request.Request(url, headers={"User-Agent": "LocalKVFlash-CI/0.2.0"})
+          with urllib.request.urlopen(req, timeout=60) as resp, open(model_path, "wb") as f:
+              f.write(resp.read())
+          print(f"Downloaded {model_path.stat().st_size:,} bytes")
+
+          env = os.environ.copy()
+          env["LKVF_GGUF_TEST_MODEL"] = str(model_path)
+          res = subprocess.run([sys.executable, "-m", "pytest", "-v", "-s", "sdk/tests/test_gguf_e2e.py"], env=env)
+          if res.returncode != 0:
+              sys.exit(res.returncode)

@@ -11,14 +11,16 @@ $PyExe = Join-Path $VenvDir "Scripts\python.exe"
 if (-not (Test-Path $PyExe)) {
     Write-Host "[LocalKVFlash] Bootstrapping isolated Python runtime in $VenvDir ..."
     New-Item -ItemType Directory -Force -Path (Split-Path $VenvDir) | Out-Null
+    $CpuWhlIdx = "https://abetlen.github.io/llama-cpp-python/whl/cpu"
+    $GhWhl = "https://github.com/jfson/LocalKVFlash/releases/download/v0.2.0/localkvflash-0.2.0-py3-none-any.whl"
     if (Get-Command uv -ErrorAction SilentlyContinue) {
         & uv venv $VenvDir --python 3.12
-        & uv pip install --python $PyExe "localkvflash[llama-cpp]"
-        if ($LASTEXITCODE -ne 0) { & uv pip install --python $PyExe localkvflash }
+        & uv pip install --python $PyExe --extra-index-url $CpuWhlIdx "localkvflash[llama-cpp] @ $GhWhl"
+        if ($LASTEXITCODE -ne 0) { & uv pip install --python $PyExe $GhWhl }
     } else {
         & python -m venv $VenvDir
-        & $PyExe -m pip install --upgrade "localkvflash[llama-cpp]"
-        if ($LASTEXITCODE -ne 0) { & $PyExe -m pip install --upgrade localkvflash }
+        & $PyExe -m pip install --upgrade --prefer-binary --extra-index-url $CpuWhlIdx "localkvflash[llama-cpp] @ $GhWhl"
+        if ($LASTEXITCODE -ne 0) { & $PyExe -m pip install --upgrade $GhWhl }
     }
 }
 

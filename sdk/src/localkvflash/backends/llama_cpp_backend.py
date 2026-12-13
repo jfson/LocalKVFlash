@@ -214,17 +214,19 @@ class LlamaCppBackend(CacheBackend):
             import ctypes
             import llama_cpp as _lc
 
-            state_size = len(raw)
-            c_buf = (ctypes.c_uint8 * state_size).from_buffer_copy(raw)
-            written = int(_lc.llama_state_set_data(ctx_obj.ctx, c_buf, state_size))
-            if written != state_size:
-                raise RuntimeError(f"llama_state_set_data failed: wrote {written}/{state_size} bytes")
-            if hasattr(self.llm, "input_ids") and prefix_tokens:
-                n_copy = min(len(prefix_tokens), len(self.llm.input_ids))
-                self.llm.input_ids[:n_copy] = np.asarray(prefix_tokens[:n_copy], dtype=np.int32)
-            self.llm.n_tokens = n_tok
-            self.llm._requires_eval = True
-            return
+            set_state_fn = getattr(_lc, "llama_state_set_data", None) or getattr(_lc, "llama_set_state_data", None)
+            if set_state_fn is not None:
+                state_size = len(raw)
+                c_buf = (ctypes.c_uint8 * state_size).from_buffer_copy(raw)
+                written = int(set_state_fn(ctx_obj.ctx, c_buf, state_size))
+                if written != state_size:
+                    raise RuntimeError(f"llama_state_set_data failed: wrote {written}/{state_size} bytes")
+                if hasattr(self.llm, "input_ids") and prefix_tokens:
+                    n_copy = min(len(prefix_tokens), len(self.llm.input_ids))
+                    self.llm.input_ids[:n_copy] = np.asarray(prefix_tokens[:n_copy], dtype=np.int32)
+                self.llm.n_tokens = n_tok
+                self.llm._requires_eval = True
+                return
 
         if hasattr(self.llm, "load_state"):
             try:
@@ -270,8 +272,17 @@ class LlamaCppBackend(CacheBackend):
             "enabled": enabled,
         }
 
+    @staticmethod
+    def _kv_seq_rm(ctx: Any, p0: int, p1: int) -> None:
+        if hasattr(ctx, "kv_cache_seq_rm"):
+            ctx.kv_cache_seq_rm(-1, p0, p1)
+        elif hasattr(ctx, "memory_seq_rm"):
+            ctx.memory_seq_rm(-1, p0, p1)
+        else:
+            raise AttributeError("llama.cpp context exposes neither kv_cache_seq_rm nor memory_seq_rm")
+
     def _verify_gguf_batch_greedy(self, verify_ids: list[int]) -> list[int]:
-        """Verify ``[anchor, d1, ..., dk]`` in ONE Metal batch and return argmax preds."""
+        """Verify ``[anchor, d1, ..., dk]`` in ONE Metal/CPU batch and return argmax preds."""
         import ctypes
 
         ctx = self.llm._ctx
@@ -279,7 +290,7 @@ class LlamaCppBackend(CacheBackend):
         n_vocab = int(self.llm._n_vocab)
         n_past = int(self.llm.n_tokens)
         n_tok = len(verify_ids)
-        ctx.kv_cache_seq_rm(-1, n_past, -1)
+        self._kv_seq_rm(ctx, n_past, -1)
         batch.set_batch(batch=verify_ids, n_past=n_past, logits_all=True)
         ctx.decode(batch)
         if hasattr(self.llm, "input_ids"):
@@ -434,7 +445,10 @@ class LlamaCppBackend(CacheBackend):
                             except Exception:
                                 can_pld = False
                                 draft = []
-                                self.llm._ctx.kv_cache_seq_rm(-1, n_past_before, -1)
+                                try:
+                                    self._kv_seq_rm(self.llm._ctx, n_past_before, -1)
+                                except Exception:
+                                    pass
                                 self.llm.n_tokens = n_past_before
                                 preds = []
 
@@ -448,7 +462,7 @@ class LlamaCppBackend(CacheBackend):
                             committed = 1 + accepted
                             bonus = int(preds[accepted])
                             if len(verify_ids) - committed > 0:
-                                self.llm._ctx.kv_cache_seq_rm(-1, n_past_before + committed, -1)
+                                self._kv_seq_rm(self.llm._ctx, n_past_before + committed, -1)
                                 self.llm.n_tokens = n_past_before + committed
                             governor.record(len(draft), accepted)
                             self._pld_stats.steps += 1
