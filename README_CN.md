@@ -19,7 +19,7 @@
 [English](README.md) · **简体中文** · [官网](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [桌面端 (`app/`)](app/)
 
 <br/>
-<img src="assets/gui-preview.png" alt="LocalKVFlash 极简苹果风桌面端界面" width="840" />
+<img src="assets/hf-chart-overview.png" alt="LocalKVFlash 16GB–48GB+ 真机实测 Benchmark 对比（MLX & GGUF vs LM Studio）" width="900" />
 
 </div>
 

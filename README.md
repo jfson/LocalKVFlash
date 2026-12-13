@@ -19,7 +19,7 @@ Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD 
 **English** · [简体中文](README_CN.md) · [Website](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [Desktop App (`app/`)](app/)
 
 <br/>
-<img src="assets/gui-preview.png" alt="LocalKVFlash Minimalist Desktop App GUI" width="840" />
+<img src="assets/hf-chart-overview.png" alt="LocalKVFlash Real-Machine Benchmark Telemetry vs LM Studio (16GB–48GB+ MLX & GGUF)" width="900" />
 
 </div>
 
