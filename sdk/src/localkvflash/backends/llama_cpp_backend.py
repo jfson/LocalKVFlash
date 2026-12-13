@@ -99,7 +99,20 @@ class LlamaCppBackend(CacheBackend):
                     "`pip install 'localkvflash[llama-cpp]'` or `pip install llama-cpp-python`."
                 ) from exc
 
-        # Enable 8-bit KV cache quantization inside llama.cpp when balanced/low-memory preset is active
+        # Enable 8-bit KV cache quantization inside llama.cpp ONLY when GPU offload is actually
+        # active (Metal / CUDA / Vulkan). On CPU-only builds (n_gpu_layers=0 or no GPU offload),
+        # flash_attn=True + quantized V (Q8_0) can emit zeroed logits on some architectures.
+        gpu_offload_active = self.n_gpu_layers != 0
+        if gpu_offload_active:
+            try:
+                import llama_cpp as _lc
+
+                supports_gpu = getattr(_lc, "llama_supports_gpu_offload", None)
+                if callable(supports_gpu) and not bool(supports_gpu()):
+                    gpu_offload_active = False
+            except Exception:
+                pass
+
         qmode = self.config.effective_kv_quantization()
         kwargs: dict[str, Any] = {
             "model_path": str(root),
@@ -108,7 +121,7 @@ class LlamaCppBackend(CacheBackend):
             "n_batch": self.n_batch,
             "verbose": False,
         }
-        if qmode in ("native_q8", "int8"):
+        if gpu_offload_active and qmode in ("native_q8", "int8"):
             # GGML_TYPE_Q8_0 = 8 in llama.cpp (requires flash_attn=True for quantized V on Metal/CUDA)
             kwargs["type_k"] = 8
             kwargs["type_v"] = 8
