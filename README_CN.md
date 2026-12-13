@@ -18,6 +18,9 @@
 
 [English](README.md) · **简体中文** · [官网](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [桌面端 (`app/`)](app/)
 
+<br/>
+<img src="assets/gui-preview.png" alt="LocalKVFlash 极简苹果风桌面端界面" width="840" />
+
 </div>
 
 ---
@@ -82,6 +85,10 @@ console.log(res.choices[0].message.content, res.lkvf);
 | **48 GB+** *(64–128 GB)* | [`Llama-3.3-70B-Instruct-4bit`](https://huggingface.co/mlx-community/Llama-3.3-70B-Instruct-4bit) | 8-bit 高精度 32B / 70B+ 超大 MoE | ~40 GB+ | 畅跑 70B+ 旗舰或 8-bit 满血精度，搭配超大 SSD 多会话缓存池 |
 
 ## 核心实测 Benchmark（Apple M4 Pro 48GB · 正式 HTTP 接口）
+
+<p align="center">
+  <img src="assets/benchmarks-preview.png" alt="LocalKVFlash 16GB-48GB+ 统一内存扩容与速度实测" width="840" />
+</p>
 
 | 核心维度 | 真机实测数据 |
 | :--- | :--- |

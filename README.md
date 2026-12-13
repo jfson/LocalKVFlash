@@ -18,6 +18,9 @@ Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD 
 
 **English** · [简体中文](README_CN.md) · [Website](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [Desktop App (`app/`)](app/)
 
+<br/>
+<img src="assets/gui-preview.png" alt="LocalKVFlash Minimalist Desktop App GUI" width="840" />
+
 </div>
 
 ---
@@ -82,6 +85,10 @@ console.log(res.choices[0].message.content, res.lkvf);
 | **48 GB+** *(64–128 GB)* | [`Llama-3.3-70B-Instruct-4bit`](https://huggingface.co/mlx-community/Llama-3.3-70B-Instruct-4bit) | 8-bit high-precision 32B / 70B+ MoE | ~40 GB+ | Full 70B+ & 8-bit fidelity with massive multi-session SSD pools |
 
 ## Core Benchmarks (Apple M4 Pro 48GB · HTTP API)
+
+<p align="center">
+  <img src="assets/benchmarks-preview.png" alt="LocalKVFlash 16GB-48GB+ Unified Memory & Speed Benchmarks" width="840" />
+</p>
 
 | Pillar | Real-Machine Result |
 | :--- | :--- |
