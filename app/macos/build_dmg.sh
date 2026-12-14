@@ -4,7 +4,7 @@ set -euo pipefail
 # Build a drag-to-Applications Apple Silicon macOS DMG for LocalKVFlash.app
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_PATH="${1:-/Applications/LocalKVFlash.app}"
-OUT_DMG="${2:-$ROOT_DIR/dist/LocalKVFlash-0.2.1-arm64.dmg}"
+OUT_DMG="${2:-$ROOT_DIR/dist/LocalKVFlash-0.3.0-arm64.dmg}"
 
 if [ ! -d "$APP_PATH" ]; then
   echo "Building LocalKVFlash.app first..."

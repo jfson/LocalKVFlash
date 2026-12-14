@@ -96,7 +96,9 @@ class RuntimeController:
             if self.backend is not None and self.is_model_loaded:
                 if hasattr(self.backend, "attach_draft_model"):
                     if not flag:
-                        self.backend.attach_draft_model(None, enable_prompt_lookup=False)
+                        self.backend.attach_draft_model(
+                            None, enable_prompt_lookup=False, auto_stack=False
+                        )
                     else:
                         resolved_draft: Optional[str] = None
                         if self._model_path:
@@ -261,9 +263,15 @@ class RuntimeController:
                     if hasattr(backend, "attach_draft_model"):
                         try:
                             if not self._accelerator_enabled or (draft_path and draft_path.lower() in ("none", "off", "false")):
-                                backend.attach_draft_model(None, enable_prompt_lookup=False)
+                                backend.attach_draft_model(
+                                    None, enable_prompt_lookup=False, auto_stack=False
+                                )
                             elif resolved_draft:
                                 backend.attach_draft_model(resolved_draft)
+                            elif plan.selected_kind == "prompt_lookup+async_eval":
+                                backend.attach_draft_model(
+                                    None, enable_prompt_lookup=True, auto_stack=False
+                                )
                         except Exception as exc:
                             logger.warning("Failed to attach draft model %s: %s", resolved_draft, exc)
 

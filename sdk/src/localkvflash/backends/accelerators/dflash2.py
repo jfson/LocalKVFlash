@@ -21,7 +21,7 @@ import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 try:
     import mlx.core as mx
@@ -32,7 +32,14 @@ except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
 
 _NNModule = nn.Module if nn is not None else object
 
-from localkvflash.core.kernel import BasePlugin
+from localkvflash.backends.accelerators.engine import (
+    Drafter,
+    DraftProposal,
+    SpeculativeEngine,
+    _apply_top_p_probs,
+    detect_draft_precision,
+)
+from localkvflash.backends.accelerators.governor import SpeculationGovernor
 
 logger = logging.getLogger(__name__)
 
@@ -232,8 +239,11 @@ class DFlash2Attention(_NNModule):
             else:
                 k_past, v_past = k_ctx, v_ctx
         elif cache is not None and cache.offset > 0:
-            k_past = cache.keys[..., : cache.offset, :]
-            v_past = cache.values[..., : cache.offset, :]
+            if hasattr(cache, "keys_and_values"):
+                k_past, v_past = cache.keys_and_values()
+            else:
+                k_past = cache.keys[..., : cache.offset, :]
+                v_past = cache.values[..., : cache.offset, :]
         else:
             k_past, v_past = None, None
 
@@ -363,48 +373,28 @@ class DFlash2CandidateSelector(_NNModule):
             return []
         K = min(self.top_k, unary_logits.shape[-1])
 
-        # Gather top-K candidates per position using argpartition (O(V), fast on Metal)
-        log_probs = unary_logits - mx.logsumexp(unary_logits, axis=-1, keepdims=True)
-        part_idx = mx.argpartition(-log_probs, kth=K - 1, axis=-1)[:, :K]  # [M, K]
-        top_scores = mx.take_along_axis(log_probs, part_idx, axis=-1).astype(mx.float32)  # [M, K]
+        # Gather top-K candidates per position using argpartition (O(V), fast on Metal).
+        # Official DFlash 2 uses exact unscaled Score_t(a, b) = U_t(b) + <A(a) * H(h_t), B(b)>.
+        part_idx = mx.argpartition(-unary_logits, kth=K - 1, axis=-1)[:, :K]  # [M, K]
+        top_scores = mx.take_along_axis(unary_logits, part_idx, axis=-1).astype(mx.float32)  # [M, K]
 
-        # Project hidden states once: [M, R], scaled by 1 / sqrt(rank) for dot-product stability
-        inv_scale = float(self.rank) ** -0.5
-        h_proj = self.hidden_projection(hidden_states).astype(mx.float32) * inv_scale  # [M, R]
+        # Project hidden states once: [M, R]
+        h_proj = self.hidden_projection(hidden_states).astype(mx.float32)  # [M, R]
         succ_emb = self.successor_codebook[part_idx].astype(mx.float32)  # [M, K, R]
 
-        # Sequential greedy beam / Viterbi decoding across M <= 7 positions
-        # Position 0 in unary_logits has fixed predecessor = anchor_token_id
-        pred_emb = self.predecessor_codebook[mx.array([anchor_token_id], dtype=mx.int32)].astype(
-            mx.float32
-        )[0]  # [R]
-        # Score(anchor, b) for b in top-K of pos 0
-        q0 = pred_emb * h_proj[0]  # [R]
-        dp = top_scores[0] + mx.sum(succ_emb[0] * q0[None, :], axis=-1)  # [K]
+        # Zero-sync GPU greedy path walk matching official DFlash 2 CandidateSelector
+        cur_tok = mx.array(anchor_token_id, dtype=mx.int32)
+        selected: list[mx.array] = []
+        for t in range(M):
+            pred_emb = self.predecessor_codebook[cur_tok].astype(mx.float32)  # [R]
+            gated = pred_emb * h_proj[t]  # [R]
+            scores = top_scores[t] + mx.sum(succ_emb[t] * gated[None, :], axis=-1)  # [K]
+            best_k = mx.argmax(scores)
+            cur_tok = part_idx[t, best_k]
+            selected.append(cur_tok)
 
-        backpointers: list[mx.array] = []
-        for t in range(1, M):
-            # Predecessors are the K candidates at position t-1
-            prev_cands = part_idx[t - 1]  # [K]
-            prev_emb = self.predecessor_codebook[prev_cands].astype(mx.float32)  # [K, R]
-            # Transition bonus: [K_prev, K_curr]
-            modulated = prev_emb * h_proj[t][None, :]  # [K_prev, R]
-            pair_bonus = modulated @ succ_emb[t].T  # [K_prev, K_curr]
-            total = dp[:, None] + pair_bonus + top_scores[t][None, :]  # [K_prev, K_curr]
-            best_prev = mx.argmax(total, axis=0)  # [K_curr]
-            dp = mx.max(total, axis=0)  # [K_curr]
-            backpointers.append(best_prev)
-
-        # Backtrack optimal path
-        last_idx = int(mx.argmax(dp).item())
-        path_k = [last_idx]
-        for bp in reversed(backpointers):
-            last_idx = int(bp[last_idx].item())
-            path_k.append(last_idx)
-        path_k.reverse()
-
-        cands_np = part_idx.tolist()
-        return [int(cands_np[t][path_k[t]]) for t in range(M)]
+        # Single GPU-CPU sync for the entire block of M draft tokens
+        return [int(x) for x in mx.stack(selected, axis=0).tolist()]
 
 
 class DFlash2DraftModel(_NNModule):
@@ -421,8 +411,11 @@ class DFlash2DraftModel(_NNModule):
         self.candidate_selector = DFlash2CandidateSelector(cfg) if cfg.has_selector else None
 
     def make_cache(self) -> list[Any]:
-        from mlx_lm.models.cache import KVCache
+        from mlx_lm.models.cache import KVCache, RotatingKVCache
 
+        sw = self.cfg.sliding_window
+        if isinstance(sw, int) and sw > 0:
+            return [RotatingKVCache(max_size=sw, keep=0) for _ in self.layers]
         return [KVCache() for _ in self.layers]
 
     def project_target_hidden(self, target_hidden: mx.array | None) -> mx.array | None:
@@ -740,7 +733,17 @@ def forward_target_with_hidden(
     return logits, concat_hidden, traces
 
 
-class DFlash2Accelerator(BasePlugin):
+@dataclass
+class _DFlash2Session:
+    embed: Any
+    lm_head_fn: Callable[[mx.array], mx.array]
+    draft_cache: list[Any]
+    pending_target_hidden: mx.array | None
+    mask_suffix: mx.array
+    draft_cache_stale: bool = False
+
+
+class DFlash2Accelerator(Drafter):
     """Unified open-source DFlash v1 & DFlash 2 block-diffusion speculative plugin."""
 
     def __init__(
@@ -752,8 +755,14 @@ class DFlash2Accelerator(BasePlugin):
         block_size: int | None = None,
         hyper_collapse_mode: str = "next_attn_hc_in",
         layer_index_offset: int = 0,
+        raw_cfg: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(name="dflash2" if cfg.is_v2 else "dflash", kind="accelerator")
+        pinfo = detect_draft_precision(draft_path=draft_path, cfg=raw_cfg)
+        super().__init__(
+            name="dflash2" if cfg.is_v2 else "dflash",
+            draft_precision=pinfo.precision,
+            precision_warning=pinfo.warning,
+        )
         self.draft_model = draft_model
         self.draft_path = draft_path
         self.cfg = cfg
@@ -761,10 +770,30 @@ class DFlash2Accelerator(BasePlugin):
         self.hyper_collapse_mode = hyper_collapse_mode
         self.layer_index_offset = layer_index_offset
 
-        # Telemetry
-        self.total_steps = 0
-        self.total_tokens_emitted = 0
-        self.total_draft_accepted = 0
+    # Backward-compatible telemetry proxies
+    @property
+    def total_steps(self) -> int:
+        return self.stats.steps
+
+    @total_steps.setter
+    def total_steps(self, val: int) -> None:
+        self.stats.steps = int(val)
+
+    @property
+    def total_tokens_emitted(self) -> int:
+        return self.stats.tokens_emitted
+
+    @total_tokens_emitted.setter
+    def total_tokens_emitted(self, val: int) -> None:
+        self.stats.tokens_emitted = int(val)
+
+    @property
+    def total_draft_accepted(self) -> int:
+        return self.stats.draft_accepted
+
+    @total_draft_accepted.setter
+    def total_draft_accepted(self, val: int) -> None:
+        self.stats.draft_accepted = int(val)
 
     @classmethod
     def from_pretrained(
@@ -816,10 +845,14 @@ class DFlash2Accelerator(BasePlugin):
 
         model.load_weights(list(weights.items()), strict=True)
         mx.eval(model.parameters())
+        pinfo = detect_draft_precision(draft_path=p, cfg=raw_cfg)
+        if pinfo.warning:
+            logger.warning("Draft precision warning (%s): %s", p.name, pinfo.warning)
         logger.info(
-            "Loaded open-source %s from %s (layers=%d, block_size=%d, target_layers=%s)",
+            "Loaded open-source %s from %s (precision=%s, layers=%d, block_size=%d, target_layers=%s)",
             "DFlash2DraftModel" if cfg.is_v2 else "DFlashDraftModel",
             p.name,
+            pinfo.precision,
             cfg.num_hidden_layers,
             block_size or cfg.block_size,
             cfg.target_layer_ids,
@@ -831,11 +864,21 @@ class DFlash2Accelerator(BasePlugin):
             block_size=block_size,
             hyper_collapse_mode=hyper_collapse_mode,
             layer_index_offset=layer_index_offset,
+            raw_cfg=raw_cfg,
         )
 
     @property
     def mode(self) -> str:
         return "dflash2" if self.cfg.is_v2 else "dflash"
+
+    def tap_layer_ids(self, target_model: Any) -> list[int]:
+        return list(self.cfg.target_layer_ids)
+
+    def tap_options(self) -> dict[str, Any]:
+        return {
+            "hyper_collapse_mode": self.hyper_collapse_mode,
+            "layer_index_offset": self.layer_index_offset,
+        }
 
     def can_accelerate(self, target_model: Any, target_cache: list[Any]) -> bool:
         from localkvflash.backends.accelerators.governor import is_cache_speculation_safe
@@ -848,152 +891,157 @@ class DFlash2Accelerator(BasePlugin):
             return False
         return is_cache_speculation_safe(target_model, target_cache)
 
+    def make_governor(self) -> SpeculationGovernor:
+        max_k = max(1, self.block_size - 1)
+        min_k = min(3, max_k)
+        return SpeculationGovernor(
+            initial_draft_len=max_k,
+            min_draft_len=min_k,
+            max_draft_len=max_k,
+            max_consecutive_misses=6,
+            cooldown_tokens=32,
+            max_cooldown_tokens=256,
+            min_throughput_ratio=0.96,
+            throughput_window=5,
+        )
+
+    def _concat_captured(self, captured_hidden: dict[int, Any]) -> mx.array | None:
+        if not captured_hidden:
+            return None
+        ordered = [captured_hidden[idx + self.layer_index_offset] for idx in self.cfg.target_layer_ids]
+        return mx.concatenate(ordered, axis=-1)
+
+    def begin_session(
+        self,
+        *,
+        target_model: Any,
+        target_cache: list[Any],
+        prompt_tokens: Sequence[int],
+        initial_hidden: Any,
+        first_token: int,
+    ) -> _DFlash2Session:
+        _, embed, lm_head_fn = _get_target_components(target_model)
+        if isinstance(initial_hidden, dict):
+            init_h = self._concat_captured(initial_hidden)
+        else:
+            init_h = initial_hidden
+        return _DFlash2Session(
+            embed=embed,
+            lm_head_fn=lm_head_fn,
+            draft_cache=self.draft_model.make_cache(),
+            pending_target_hidden=init_h,
+            mask_suffix=mx.full((1, max(1, self.block_size - 1)), self.cfg.mask_token_id, dtype=mx.int32),
+        )
+
+    def propose(
+        self,
+        session: _DFlash2Session,
+        *,
+        anchor_token: int,
+        max_k: int,
+        temperature: float,
+        top_p: float,
+    ) -> DraftProposal:
+        active_k = max(1, min(int(max_k), self.block_size - 1))
+        anchor_arr = mx.array([[anchor_token]], dtype=mx.int32)
+        noise_ids = mx.concatenate([anchor_arr, session.mask_suffix], axis=1)  # [1, B_blk]
+        noise_emb = session.embed(noise_ids)
+
+        proj_ctx = self.draft_model.project_target_hidden(session.pending_target_hidden)
+        draft_h = self.draft_model(noise_emb, proj_ctx, session.draft_cache)  # [1, B_blk, H]
+
+        # Slice to active_k BEFORE lm_head & selector so shrinking depth saves lm_head + selector + MoE verify!
+        draft_h_tail = draft_h[0, 1 : 1 + active_k, :]  # [active_k, H]
+        unary_logits = session.lm_head_fn(draft_h_tail)  # [active_k, V]
+
+        if temperature > 0.0:
+            # Sample from exact filtered draft distribution so engine executes 100% lossless
+            # vectorized Leviathan rejection sampling (far higher acceptance than naive equality!).
+            draft_probs = _apply_top_p_probs(unary_logits, temperature=temperature, top_p=top_p)
+            sampled_mx = mx.random.categorical(mx.log(draft_probs + 1e-12))
+            mx.eval(sampled_mx, draft_probs)
+            draft_tokens = [int(x) for x in sampled_mx.tolist()]
+            return DraftProposal(tokens=draft_tokens, draft_probs=draft_probs)
+
+        if self.draft_model.candidate_selector is not None:
+            draft_tokens = self.draft_model.candidate_selector.select_path(
+                anchor_token_id=anchor_token,
+                unary_logits=unary_logits,
+                hidden_states=draft_h_tail,
+            )
+        else:
+            draft_tokens = [int(x) for x in mx.argmax(unary_logits, axis=-1).tolist()]
+        return DraftProposal(tokens=draft_tokens, draft_probs=None)
+
+    def on_commit(
+        self,
+        session: _DFlash2Session,
+        *,
+        verify_ids: list[int],
+        committed_len: int,
+        bonus_token: int,
+        captured_hidden: dict[int, Any],
+    ) -> None:
+        concat_h = self._concat_captured(captured_hidden)
+        session.pending_target_hidden = concat_h[:, :committed_len, :] if concat_h is not None else None
+        session.draft_cache_stale = False
+
+    def on_fallback_step(
+        self,
+        session: _DFlash2Session,
+        *,
+        emitted_token: int,
+        captured_hidden: dict[int, Any] | None = None,
+        reanchored: bool = False,
+    ) -> None:
+        if captured_hidden:
+            step_h = self._concat_captured(captured_hidden)
+            if reanchored or session.draft_cache_stale:
+                # Preserve existing prompt + accepted draft KV context (do NOT wipe!)
+                # and anchor from the freshly tapped target hidden state.
+                session.pending_target_hidden = step_h
+                session.draft_cache_stale = False
+            elif session.pending_target_hidden is not None and step_h is not None:
+                session.pending_target_hidden = mx.concatenate(
+                    [session.pending_target_hidden, step_h], axis=1
+                )
+            else:
+                session.pending_target_hidden = step_h
+        else:
+            session.pending_target_hidden = None
+            session.draft_cache_stale = True
+
     def decode_loop(
         self,
         *,
         target_model: Any,
         target_cache: list[Any],
-        initial_hidden: mx.array,
+        initial_hidden: Any,
         first_token: int,
         sample_fn: Callable[[mx.array], mx.array],
         max_tokens: int,
         eos_token_ids: set[int],
         temperature: float = 0.0,
+        top_p: float = 0.95,
         cancel_event: threading.Event | None = None,
     ) -> Iterator[int]:
-        """Run lossless DFlash 2 block-diffusion speculative decoding.
-
-        Yields confirmed tokens starting from ``first_token``.
-        Greedy (``temperature <= 0``) is guaranteed 100% token-for-token
-        identical to vanilla autoregressive decoding of ``target_model``.
-        """
-        if max_tokens <= 0:
-            return
-
-        _, embed, lm_head_fn = _get_target_components(target_model)
-        draft_cache = self.draft_model.make_cache()
-        block_size = self.block_size
-        mask_id = self.cfg.mask_token_id
-
-        # Yield first token (already computed during prefill)
-        emitted = 1
-        yield first_token
-        if first_token in eos_token_ids or emitted >= max_tokens:
-            return
-
-        current_token = first_token
-        pending_target_hidden: mx.array | None = initial_hidden
-
-        mask_suffix = mx.full((1, block_size - 1), mask_id, dtype=mx.int32)
-
-        while emitted < max_tokens:
-            if cancel_event is not None and cancel_event.is_set():
-                break
-
-            # 1. Draft a full block of (block_size - 1) tokens in ONE parallel pass
-            anchor_arr = mx.array([[current_token]], dtype=mx.int32)
-            noise_ids = mx.concatenate([anchor_arr, mask_suffix], axis=1)  # [1, B_blk]
-            noise_emb = embed(noise_ids)
-
-            proj_ctx = self.draft_model.project_target_hidden(pending_target_hidden)
-            draft_h = self.draft_model(noise_emb, proj_ctx, draft_cache)  # [1, B_blk, H]
-
-            # Compute unary logits for positions 1..B_blk-1 using target's lm_head
-            draft_h_tail = draft_h[0, 1:, :]  # [B_blk - 1, H]
-            unary_logits = lm_head_fn(draft_h_tail)  # [B_blk - 1, V]
-
-            # DFlash 2 uses bilinear candidate selector; DFlash v1 uses direct unary argmax
-            if self.draft_model.candidate_selector is not None:
-                draft_tokens = self.draft_model.candidate_selector.select_path(
-                    anchor_token_id=current_token,
-                    unary_logits=unary_logits,
-                    hidden_states=draft_h_tail,
-                )
-            else:
-                draft_tokens = [int(x) for x in mx.argmax(unary_logits, axis=-1).tolist()]
-
-            # 2. Target model verifies [current_token, d_1, ..., d_{K-1}] in ONE forward pass
-            from localkvflash.backends.accelerators.governor import (
-                rollback_caches,
-                snapshot_rotating_caches,
-            )
-
-            rotating_snaps = snapshot_rotating_caches(target_cache)
-            verify_ids_list = [current_token] + draft_tokens
-            verify_ids = mx.array([verify_ids_list], dtype=mx.int32)  # [1, block_size]
-            target_logits, verify_hidden, rollback_traces = forward_target_with_hidden(
-                target_model,
-                verify_ids,
-                target_cache,
-                self.cfg.target_layer_ids,
-                capture_rollback=True,
-                hyper_collapse_mode=self.hyper_collapse_mode,
-                layer_index_offset=self.layer_index_offset,
-            )
-
-            # Sample/argmax target predictions for all block_size positions
-            if temperature <= 0.0:
-                target_preds = mx.argmax(target_logits[0], axis=-1).tolist()
-            else:
-                target_preds = [
-                    int(sample_fn(target_logits[:, i : i + 1, :]).item())
-                    for i in range(block_size)
-                ]
-
-            # 3. Exact lossless prefix match check
-            # Position i predicts token after verify_ids_list[i].
-            # So target_preds[i] is compared against draft_tokens[i] (= verify_ids_list[i+1]).
-            accepted_draft = 0
-            for i in range(len(draft_tokens)):
-                if target_preds[i] == draft_tokens[i]:
-                    accepted_draft += 1
-                else:
-                    break
-
-            # Total verified tokens committed to target KV cache: 1 (anchor) + accepted_draft
-            committed_len = 1 + accepted_draft
-            # Next confirmed token (either mismatch correction or bonus token after full accept)
-            bonus_token = int(target_preds[accepted_draft])
-
-            # 4. Rollback rejected suffix across KV, QuantizedKV, RotatingKV, & Qwen4 DeltaNet
-            rejected = block_size - committed_len
-            if rejected > 0:
-                rollback_caches(
-                    target_cache,
-                    committed_len=committed_len,
-                    block_len=block_size,
-                    rotating_snaps=rotating_snaps,
-                    qwen4_traces=rollback_traces,
-                )
-
-            # Pass ONLY the committed target hidden states to draft cache on next step
-            pending_target_hidden = verify_hidden[:, :committed_len, :]
-
-            # 5. Update telemetry & emit confirmed tokens
-            self.total_steps += 1
-            self.total_draft_accepted += accepted_draft
-            self.total_tokens_emitted += accepted_draft + 1
-
-            confirmed_batch = draft_tokens[:accepted_draft] + [bonus_token]
-            stopped = False
-            for tok_id in confirmed_batch:
-                if emitted >= max_tokens:
-                    stopped = True
-                    break
-                emitted += 1
-                yield tok_id
-                if tok_id in eos_token_ids:
-                    stopped = True
-                    break
-            if stopped:
-                break
-
-            current_token = bonus_token
+        """Run lossless DFlash / DFlash 2 via the unified ``SpeculativeEngine``."""
+        return SpeculativeEngine.run(
+            self,
+            target_model=target_model,
+            target_cache=target_cache,
+            prompt_tokens=(),
+            initial_hidden=initial_hidden,
+            first_token=first_token,
+            sample_fn=sample_fn,
+            max_tokens=max_tokens,
+            eos_token_ids=eos_token_ids,
+            temperature=temperature,
+            top_p=top_p,
+            cancel_event=cancel_event,
+        )
 
     def status(self) -> dict[str, Any]:
-        avg_accept = (
-            (self.total_tokens_emitted / self.total_steps) if self.total_steps else 0.0
-        )
         draft_label = self.draft_path.name
         if (
             self.draft_path.parent.name == "snapshots"
@@ -1006,5 +1054,9 @@ class DFlash2Accelerator(BasePlugin):
             "draft_model": draft_label,
             "block_size": self.block_size,
             "target_layer_ids": self.cfg.target_layer_ids,
-            "avg_tokens_per_step": round(avg_accept, 2),
+            **self.stats.to_telemetry(
+                draft_precision=self.draft_precision,
+                precision_warning=self.precision_warning,
+                baseline_tps_est=self._last_baseline_tps,
+            ),
         }

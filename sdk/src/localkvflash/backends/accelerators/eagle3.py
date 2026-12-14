@@ -3,12 +3,11 @@
 Implements the open-source EAGLE-3 draft architecture natively in MLX:
 - Auto-detected from any draft directory whose ``config.json`` has ``Eagle3`` /
   ``Eagle`` in ``architectures`` or ``eagle_config`` / ``eagle_aux_hidden_state_layer_ids``.
-- Reuses ``governor.tap_target_layers`` to fuse early/mid/late target hidden states
-  (``fc: 3*H -> H``), runs a 1-layer autoregressive draft decoder conditioned on
-  ``[embed(tok), hidden]`` with shared KV cache, and optionally maps compact draft
-  vocabularies via ``d2t`` (draft-to-target index table).
-- Verifies proposed blocks with 100% lossless exact rollback across KV, QuantizedKV,
-  RotatingKV (Gemma 4), and Qwen4 DeltaNet caches, governed by ``SpeculationGovernor``.
+- Fuses early/mid/late target hidden states (``fc: 3*H -> H``), runs a 1-layer
+  autoregressive draft decoder conditioned on ``[embed(tok), hidden]`` with shared
+  KV cache, and optionally maps compact draft vocabularies via ``d2t``.
+- Runs on the unified ``SpeculativeEngine`` with wall-clock ``SpeculationGovernor``,
+  ``DraftPrecisionGuard`` metadata, exact rollback, and full quad-telemetry.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 try:
     import mlx.core as mx
@@ -30,15 +29,16 @@ except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
 _NNModule = nn.Module if nn is not None else object
 
 from localkvflash.backends.accelerators.dflash2 import _get_target_components
+from localkvflash.backends.accelerators.engine import (
+    Drafter,
+    DraftProposal,
+    SpeculativeEngine,
+    detect_draft_precision,
+)
 from localkvflash.backends.accelerators.governor import (
     SpeculationGovernor,
-    SpeculationStats,
     is_cache_speculation_safe,
-    rollback_caches,
-    snapshot_rotating_caches,
-    tap_target_layers,
 )
-from localkvflash.core.kernel import BasePlugin
 
 logger = logging.getLogger(__name__)
 
@@ -222,7 +222,16 @@ class Eagle3DraftModel(_NNModule):
         return target_tok, out_h
 
 
-class Eagle3Accelerator(BasePlugin):
+@dataclass
+class _Eagle3Session:
+    embed: Any
+    lm_head_fn: Callable[[mx.array], mx.array]
+    draft_cache: Any
+    cur_fused: Any
+    draft_cache_stale: bool = False
+
+
+class Eagle3Accelerator(Drafter):
     """Open-source EAGLE-3 multi-layer feature speculative decoding plugin."""
 
     def __init__(
@@ -232,13 +241,18 @@ class Eagle3Accelerator(BasePlugin):
         cfg: Eagle3Config,
         *,
         num_draft_tokens: int | None = None,
+        raw_cfg: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(name="eagle3", kind="accelerator")
+        pinfo = detect_draft_precision(draft_path=draft_path, cfg=raw_cfg)
+        super().__init__(
+            name="eagle3",
+            draft_precision=pinfo.precision,
+            precision_warning=pinfo.warning,
+        )
         self.draft_model = draft_model
         self.draft_path = draft_path
         self.cfg = cfg
         self.num_draft_tokens = int(num_draft_tokens or cfg.num_draft_tokens)
-        self.stats = SpeculationStats()
 
     @classmethod
     def from_pretrained(
@@ -291,17 +305,24 @@ class Eagle3Accelerator(BasePlugin):
 
         model.load_weights(list(weights.items()), strict=True)
         mx.eval(model.parameters())
+        pinfo = detect_draft_precision(draft_path=p, cfg=raw_cfg)
+        if pinfo.warning:
+            logger.warning("Draft precision warning (%s): %s", p.name, pinfo.warning)
         logger.info(
-            "Loaded open-source Eagle3DraftModel from %s (aux_layers=%s, draft_k=%d)",
+            "Loaded open-source Eagle3DraftModel from %s (precision=%s, aux_layers=%s, draft_k=%d)",
             p.name,
+            pinfo.precision,
             cfg.aux_layer_ids,
             num_draft_tokens or cfg.num_draft_tokens,
         )
-        return cls(model, p, cfg, num_draft_tokens=num_draft_tokens)
+        return cls(model, p, cfg, num_draft_tokens=num_draft_tokens, raw_cfg=raw_cfg)
 
     @property
     def mode(self) -> str:
         return "eagle3"
+
+    def tap_layer_ids(self, target_model: Any) -> list[int]:
+        return list(self.cfg.aux_layer_ids)
 
     def can_accelerate(self, target_model: Any, target_cache: list[Any]) -> bool:
         inner, _, _ = _get_target_components(target_model)
@@ -311,128 +332,128 @@ class Eagle3Accelerator(BasePlugin):
             return False
         return is_cache_speculation_safe(target_model, target_cache)
 
+    def make_governor(self) -> SpeculationGovernor:
+        return SpeculationGovernor(
+            initial_draft_len=self.num_draft_tokens,
+            min_draft_len=2,
+            max_draft_len=max(self.num_draft_tokens + 3, 8),
+            max_consecutive_misses=4,
+            cooldown_tokens=16,
+            max_cooldown_tokens=96,
+            min_throughput_ratio=0.98,
+            throughput_window=5,
+        )
+
+    def _concat_aux(self, captured_hidden: dict[int, Any]) -> mx.array:
+        return mx.concatenate([captured_hidden[i] for i in self.cfg.aux_layer_ids], axis=-1)
+
+    def begin_session(
+        self,
+        *,
+        target_model: Any,
+        target_cache: list[Any],
+        prompt_tokens: Sequence[int],
+        initial_hidden: Any,
+        first_token: int,
+    ) -> _Eagle3Session:
+        _, embed, lm_head_fn = _get_target_components(target_model)
+        aux_h = self._concat_aux(initial_hidden) if isinstance(initial_hidden, dict) else initial_hidden
+        cur_fused = self.draft_model.fuse_aux_hidden(aux_h[:, -1:, :]) if aux_h is not None else None
+        return _Eagle3Session(
+            embed=embed,
+            lm_head_fn=lm_head_fn,
+            draft_cache=self.draft_model.make_cache(),
+            cur_fused=cur_fused,
+        )
+
+    def propose(
+        self,
+        session: _Eagle3Session,
+        *,
+        anchor_token: int,
+        max_k: int,
+        temperature: float,
+        top_p: float,
+    ) -> DraftProposal:
+        if session.cur_fused is None or max_k <= 0:
+            return DraftProposal(tokens=[])
+        pre_draft_offset = session.draft_cache.offset
+        h_d = session.cur_fused
+        t_d = anchor_token
+        draft_tokens: list[int] = []
+        for _ in range(int(max_k)):
+            tok_emb = session.embed(mx.array([[t_d]], dtype=mx.int32))
+            t_next, h_d = self.draft_model.step(tok_emb, h_d, session.draft_cache, session.lm_head_fn)
+            draft_tokens.append(t_next)
+            t_d = t_next
+        if session.draft_cache.offset > pre_draft_offset:
+            session.draft_cache.trim(session.draft_cache.offset - pre_draft_offset)
+        return DraftProposal(tokens=draft_tokens, draft_probs=None)
+
+    def on_commit(
+        self,
+        session: _Eagle3Session,
+        *,
+        verify_ids: list[int],
+        committed_len: int,
+        bonus_token: int,
+        captured_hidden: dict[int, Any],
+    ) -> None:
+        aux_concat = self._concat_aux(captured_hidden)
+        committed_fused = self.draft_model.fuse_aux_hidden(aux_concat[:, :committed_len, :])
+        if committed_len > 1:
+            commit_embs = session.embed(mx.array([verify_ids[: committed_len - 1]], dtype=mx.int32))
+            _ = self.draft_model.midlayer(commit_embs, committed_fused[:, :-1, :], cache=session.draft_cache)
+        session.cur_fused = committed_fused[:, -1:, :]
+        session.draft_cache_stale = False
+
+    def on_fallback_step(
+        self,
+        session: _Eagle3Session,
+        *,
+        emitted_token: int,
+        captured_hidden: dict[int, Any] | None = None,
+        reanchored: bool = False,
+    ) -> None:
+        if captured_hidden:
+            aux_concat = self._concat_aux(captured_hidden)
+            step_fused = self.draft_model.fuse_aux_hidden(aux_concat[:, -1:, :])
+            if reanchored or session.draft_cache_stale:
+                session.draft_cache = self.draft_model.make_cache()
+                session.draft_cache_stale = False
+            session.cur_fused = step_fused
+        else:
+            session.cur_fused = None
+            session.draft_cache_stale = True
+
     def decode_loop(
         self,
         *,
         target_model: Any,
         target_cache: list[Any],
-        initial_aux_hidden: mx.array,
+        initial_aux_hidden: Any,
         first_token: int,
         sample_fn: Callable[[mx.array], mx.array],
         max_tokens: int,
         eos_token_ids: set[int],
         temperature: float = 0.0,
+        top_p: float = 0.95,
         cancel_event: threading.Event | None = None,
     ) -> Iterator[int]:
-        if max_tokens <= 0:
-            return
-
-        _, embed, lm_head_fn = _get_target_components(target_model)
-        draft_cache = self.draft_model.make_cache()
-        governor = SpeculationGovernor(
-            initial_draft_len=self.num_draft_tokens,
-            min_draft_len=2,
-            max_draft_len=max(self.num_draft_tokens + 3, 8),
+        return SpeculativeEngine.run(
+            self,
+            target_model=target_model,
+            target_cache=target_cache,
+            prompt_tokens=(),
+            initial_hidden=initial_aux_hidden,
+            first_token=first_token,
+            sample_fn=sample_fn,
+            max_tokens=max_tokens,
+            eos_token_ids=eos_token_ids,
+            temperature=temperature,
+            top_p=top_p,
+            cancel_event=cancel_event,
         )
-
-        emitted = 1
-        yield first_token
-        if first_token in eos_token_ids or emitted >= max_tokens:
-            return
-
-        current_token = first_token
-        cur_fused = self.draft_model.fuse_aux_hidden(initial_aux_hidden[:, -1:, :])
-
-        while emitted < max_tokens:
-            if cancel_event is not None and cancel_event.is_set():
-                break
-
-            draft_tokens: list[int] = []
-            if governor.should_speculate() and (max_tokens - emitted) >= 2:
-                k = min(governor.current_draft_len, max_tokens - emitted)
-                pre_draft_offset = draft_cache.offset
-                h_d = cur_fused
-                t_d = current_token
-                for _ in range(k):
-                    tok_emb = embed(mx.array([[t_d]], dtype=mx.int32))
-                    t_next, h_d = self.draft_model.step(tok_emb, h_d, draft_cache, lm_head_fn)
-                    draft_tokens.append(t_next)
-                    t_d = t_next
-                # Trim speculative draft states; committed target hidden will re-anchor cleanly
-                if draft_cache.offset > pre_draft_offset:
-                    draft_cache.trim(draft_cache.offset - pre_draft_offset)
-
-            verify_ids_list = [current_token] + draft_tokens
-            block_len = len(verify_ids_list)
-            verify_ids = mx.array([verify_ids_list], dtype=mx.int32)
-            rotating_snaps = snapshot_rotating_caches(target_cache)
-
-            target_logits, captured, rollback_traces = tap_target_layers(
-                target_model,
-                verify_ids,
-                target_cache,
-                self.cfg.aux_layer_ids,
-                capture_rollback=bool(draft_tokens),
-            )
-            aux_concat = mx.concatenate([captured[i] for i in self.cfg.aux_layer_ids], axis=-1)
-
-            if temperature <= 0.0:
-                target_preds = [int(x) for x in mx.argmax(target_logits[0], axis=-1).tolist()]
-            else:
-                target_preds = [
-                    int(sample_fn(target_logits[:, i : i + 1, :]).item())
-                    for i in range(block_len)
-                ]
-
-            accepted = 0
-            for i in range(len(draft_tokens)):
-                if target_preds[i] == draft_tokens[i]:
-                    accepted += 1
-                else:
-                    break
-
-            committed_len = 1 + accepted
-            bonus_token = int(target_preds[accepted])
-
-            if block_len - committed_len > 0:
-                rollback_caches(
-                    target_cache,
-                    committed_len=committed_len,
-                    block_len=block_len,
-                    rotating_snaps=rotating_snaps,
-                    qwen4_traces=rollback_traces,
-                )
-
-            # Advance draft cache over committed target hidden states
-            committed_fused = self.draft_model.fuse_aux_hidden(aux_concat[:, :committed_len, :])
-            if committed_len > 1:
-                commit_embs = embed(mx.array([verify_ids_list[: committed_len - 1]], dtype=mx.int32))
-                _ = self.draft_model.midlayer(commit_embs, committed_fused[:, :-1, :], cache=draft_cache)
-            cur_fused = committed_fused[:, -1:, :]
-
-            if draft_tokens:
-                governor.record(len(draft_tokens), accepted)
-                self.stats.steps += 1
-                self.stats.draft_proposed += len(draft_tokens)
-                self.stats.draft_accepted += accepted
-            else:
-                self.stats.fallback_steps += 1
-            self.stats.tokens_emitted += accepted + 1
-
-            confirmed = draft_tokens[:accepted] + [bonus_token]
-            stopped = False
-            for tok_id in confirmed:
-                if emitted >= max_tokens:
-                    stopped = True
-                    break
-                emitted += 1
-                yield tok_id
-                if tok_id in eos_token_ids:
-                    stopped = True
-                    break
-            if stopped:
-                break
-            current_token = bonus_token
 
     def status(self) -> dict[str, Any]:
         draft_label = self.draft_path.name
@@ -446,6 +467,9 @@ class Eagle3Accelerator(BasePlugin):
             "mode": self.mode,
             "draft_model": draft_label,
             "aux_layer_ids": self.cfg.aux_layer_ids,
-            "avg_tokens_per_step": round(self.stats.avg_tokens_per_step, 2),
-            "accept_rate": round(self.stats.accept_rate, 3),
+            **self.stats.to_telemetry(
+                draft_precision=self.draft_precision,
+                precision_warning=self.precision_warning,
+                baseline_tps_est=self._last_baseline_tps,
+            ),
         }

@@ -1,25 +1,26 @@
 """Shared speculative-decoding infrastructure for all LocalKVFlash accelerators.
 
 Provides:
-1. ``SpeculationGovernor`` — adaptive sliding-window acceptance-rate controller
-   and circuit breaker so speculative decoding is strictly non-negative across
-   all workloads (expands draft length on high hit rates; cools down cleanly on
-   misses with zero speed regression).
-2. ``snapshot_rotating_caches`` / ``rollback_caches`` — exact O(1) cache rollback
+1. ``SpeculationStats`` — unified quad-telemetry tracker (``tokens_per_cycle``,
+   ``accept_rate``, ``draft_precision``, per-stage ``draft / verify / rollback ms``,
+   ``effective_tps`` vs ``baseline_tps``, and ``circuit_breaks``).
+2. ``SpeculationGovernor`` (wall-clock Cost-Aware Governor) — controls draft length
+   and circuit-breaking using REAL throughput (``tok/s`` & ``tok/cycle``) rather
+   than naive acceptance rate alone, guaranteeing strictly non-negative speedup
+   even on high-entropy prose or quantized 4-bit drafts.
+3. ``snapshot_rotating_caches`` / ``rollback_caches`` — exact O(1) cache rollback
    across ALL Top-10 MLX cache classes: ``KVCache``, ``QuantizedKVCache``,
-   ``CacheList``, ``ChunkedKVCache``, ``RotatingKVCache`` (even when past
-   ``max_size``!), and Qwen4 ``ArraysCache`` traces.
-3. ``forward_target_with_hidden`` — universal target forward + hidden-state
-   extractor that preserves 100% of native model semantics (Gemma 4 embed scale,
-   logit softcap, dual SWA/Full masks, Llama 4 chunked masks, Qwen4 hyper
-   connections) via lightweight temporary layer proxies.
+   ``CacheList``, ``ChunkedKVCache``, ``RotatingKVCache`` (even past ``max_size``),
+   and Qwen4 ``ArraysCache`` traces.
+4. ``tap_target_layers`` — universal target forward + hidden-state extractor that
+   preserves 100% of native model semantics via lightweight temporary layer proxies.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 try:
     import mlx.core as mx
@@ -33,11 +34,30 @@ _NNModule = nn.Module if nn is not None else object
 
 @dataclass
 class SpeculationStats:
+    """Unified lifetime / per-run speculative decoding telemetry."""
+
     steps: int = 0
     draft_proposed: int = 0
     draft_accepted: int = 0
     tokens_emitted: int = 0
     fallback_steps: int = 0
+    circuit_breaks: int = 0
+    draft_seconds: float = 0.0
+    verify_seconds: float = 0.0
+    rollback_seconds: float = 0.0
+    fallback_seconds: float = 0.0
+
+    def reset(self) -> None:
+        self.steps = 0
+        self.draft_proposed = 0
+        self.draft_accepted = 0
+        self.tokens_emitted = 0
+        self.fallback_steps = 0
+        self.circuit_breaks = 0
+        self.draft_seconds = 0.0
+        self.verify_seconds = 0.0
+        self.rollback_seconds = 0.0
+        self.fallback_seconds = 0.0
 
     @property
     def avg_tokens_per_step(self) -> float:
@@ -46,22 +66,84 @@ class SpeculationStats:
 
     @property
     def spec_avg_tokens_per_step(self) -> float:
-        return (self.tokens_emitted / self.steps) if self.steps > 0 else 0.0
+        spec_emitted = self.tokens_emitted - self.fallback_steps
+        return (spec_emitted / self.steps) if self.steps > 0 else 0.0
+
+    @property
+    def tokens_per_cycle(self) -> float:
+        """Primary throughput-relevant cycle yield (includes bonus token)."""
+        if self.steps > 0:
+            return self.spec_avg_tokens_per_step
+        return self.avg_tokens_per_step
 
     @property
     def accept_rate(self) -> float:
         return (self.draft_accepted / self.draft_proposed) if self.draft_proposed > 0 else 0.0
 
+    @property
+    def effective_tps(self) -> float:
+        tot_s = self.draft_seconds + self.verify_seconds + self.rollback_seconds + self.fallback_seconds
+        return (self.tokens_emitted / tot_s) if tot_s > 0 else 0.0
+
+    @property
+    def baseline_tps(self) -> float:
+        return (self.fallback_steps / self.fallback_seconds) if (self.fallback_steps > 0 and self.fallback_seconds > 0) else 0.0
+
+    def stage_ms(self) -> dict[str, float]:
+        if self.steps <= 0:
+            return {"draft_ms": 0.0, "verify_ms": 0.0, "rollback_ms": 0.0, "total_ms": 0.0}
+        d_ms = (self.draft_seconds / self.steps) * 1000.0
+        v_ms = (self.verify_seconds / self.steps) * 1000.0
+        r_ms = (self.rollback_seconds / self.steps) * 1000.0
+        return {
+            "draft_ms": round(d_ms, 2),
+            "verify_ms": round(v_ms, 2),
+            "rollback_ms": round(r_ms, 2),
+            "total_ms": round(d_ms + v_ms + r_ms, 2),
+        }
+
+    def to_telemetry(
+        self,
+        *,
+        draft_precision: str = "zero_vram",
+        precision_warning: str = "",
+        baseline_tps_est: float = 0.0,
+    ) -> dict[str, Any]:
+        btps = baseline_tps_est if baseline_tps_est > 0 else self.baseline_tps
+        out: dict[str, Any] = {
+            "draft_precision": draft_precision,
+            "tokens_per_cycle": round(self.tokens_per_cycle, 2),
+            "avg_tokens_per_step": round(self.avg_tokens_per_step, 2),
+            "accept_rate": round(self.accept_rate, 3),
+            "stage_ms": self.stage_ms(),
+            "effective_tps": round(self.effective_tps, 2),
+            "baseline_tps": round(btps, 2),
+            "spec_steps": self.steps,
+            "fallback_steps": self.fallback_steps,
+            "circuit_breaks": self.circuit_breaks,
+        }
+        if precision_warning:
+            out["precision_warning"] = precision_warning
+        return out
+
 
 class SpeculationGovernor:
-    """Adaptive draft-length controller and miss circuit breaker.
+    """Wall-clock Cost-Aware draft-length controller and throughput circuit breaker.
 
-    - Starts at ``initial_draft_len``.
-    - Expands toward ``max_draft_len`` when recent acceptance rate >= ``expand_threshold``.
-    - Shrinks toward ``min_draft_len`` when acceptance drops below ``shrink_threshold``.
-    - Enters short cooldown (skips speculation for ``cooldown_tokens`` tokens) after
-      ``max_consecutive_misses`` zero-accept verifications so non-repetitive tasks
-      pay effectively 0% overhead.
+    Combines two complementary safeguards:
+    1. **Acceptance / Consecutive-Miss Guard** (always active, even without timing):
+       expands draft length on strong hits, shrinks on misses, cools down after
+       ``max_consecutive_misses`` zero-accept cycles.
+    2. **Wall-Clock Throughput Cost Guard** (active whenever ``step_seconds`` and
+       ``baseline_step_seconds`` are measured):
+       directly compares real ``window_spec_tps = sum(1 + accepted) / sum(dt)``
+       against ``baseline_tps = 1 / baseline_step_seconds``.
+       - Does NOT falsely punish deep drafters (e.g., block-8 DFlash2 at 35% accept
+         = 3.5 tok/cycle is a massive net win!).
+       - Immediately shrinks verify depth (reducing MoE expert-union verify cost!)
+         and then trips an exponential-backoff circuit breaker back to zero-overhead
+         ``mx.async_eval`` single-token decoding whenever speculation is slower than
+         vanilla decoding (e.g., high-entropy prose or quantized 4-bit drafts).
     """
 
     def __init__(
@@ -75,6 +157,9 @@ class SpeculationGovernor:
         shrink_threshold: float = 0.25,
         max_consecutive_misses: int = 4,
         cooldown_tokens: int = 8,
+        max_cooldown_tokens: int = 96,
+        min_throughput_ratio: float = 0.98,
+        throughput_window: int = 6,
     ) -> None:
         self.current_draft_len = max(min_draft_len, min(initial_draft_len, max_draft_len))
         self.min_draft_len = min_draft_len
@@ -82,15 +167,44 @@ class SpeculationGovernor:
         self.expand_threshold = expand_threshold
         self.shrink_threshold = shrink_threshold
         self.max_consecutive_misses = max_consecutive_misses
-        self.cooldown_tokens = cooldown_tokens
+        self.base_cooldown_tokens = max(1, int(cooldown_tokens))
+        self.cooldown_tokens = self.base_cooldown_tokens
+        self.max_cooldown_tokens = max(self.base_cooldown_tokens, int(max_cooldown_tokens))
+        self.min_throughput_ratio = float(min_throughput_ratio)
+        self.throughput_window = max(3, int(throughput_window))
 
         self._recent: deque[tuple[int, int]] = deque(maxlen=window_size)
+        self._recent_timed: deque[tuple[int, int, float]] = deque(maxlen=self.throughput_window)
+        self._baseline_step_ema: float = 0.0
+        self._baseline_samples: int = 0
         self._consecutive_misses = 0
         self._cooldown_remaining = 0
+        self._consecutive_breaks = 0
+        self._good_windows = 0
+        self.circuit_breaks = 0
 
     @property
     def in_cooldown(self) -> bool:
         return self._cooldown_remaining > 0
+
+    @property
+    def baseline_tps(self) -> float:
+        return (1.0 / self._baseline_step_ema) if self._baseline_step_ema > 0 else 0.0
+
+    @property
+    def has_baseline(self) -> bool:
+        return self._baseline_samples >= 2 and self._baseline_step_ema > 0
+
+    def record_baseline_step(self, step_seconds: float) -> None:
+        """Update EMA of real single-token (vanilla async_eval) latency."""
+        if step_seconds <= 1e-6 or step_seconds > 10.0:
+            return
+        self._baseline_samples += 1
+        if self._baseline_step_ema <= 0.0:
+            self._baseline_step_ema = step_seconds
+        else:
+            alpha = 0.25 if self._baseline_samples <= 8 else 0.12
+            self._baseline_step_ema = (1.0 - alpha) * self._baseline_step_ema + alpha * step_seconds
 
     def should_speculate(self) -> bool:
         if self._cooldown_remaining > 0:
@@ -98,20 +212,75 @@ class SpeculationGovernor:
             return False
         return True
 
-    def record(self, proposed: int, accepted: int) -> None:
+    def tick_cooldown(self) -> None:
+        """Advance cooldown counter by 1 token when consuming a pipelined async step."""
+        if self._cooldown_remaining > 0:
+            self._cooldown_remaining -= 1
+
+    def _trip_circuit_breaker(self) -> None:
+        self.circuit_breaks += 1
+        self._consecutive_breaks += 1
+        self._good_windows = 0
+        backoff = min(self.max_cooldown_tokens, self.base_cooldown_tokens * (2 ** min(self._consecutive_breaks - 1, 4)))
+        self._cooldown_remaining = backoff
+        self._consecutive_misses = 0
+        self._recent_timed.clear()
+        self.current_draft_len = self.min_draft_len
+
+    def record(self, proposed: int, accepted: int, *, step_seconds: float | None = None) -> None:
         if proposed <= 0:
             return
         self._recent.append((proposed, accepted))
+        if step_seconds is not None and step_seconds > 1e-6:
+            self._recent_timed.append((proposed, accepted, float(step_seconds)))
+
         if accepted == 0:
             self._consecutive_misses += 1
             if self._consecutive_misses >= self.max_consecutive_misses:
-                self._cooldown_remaining = self.cooldown_tokens
-                self._consecutive_misses = 0
-                self.current_draft_len = self.min_draft_len
+                self._trip_circuit_breaker()
                 return
         else:
             self._consecutive_misses = 0
 
+        # 1. Wall-Clock Throughput Cost Guard (takes exclusive control whenever real timing & baseline exist!)
+        if self.has_baseline:
+            if len(self._recent_timed) < self.throughput_window:
+                return
+            win_tokens = sum(1 + a for _, a, _ in self._recent_timed)
+            win_sec = sum(dt for _, _, dt in self._recent_timed)
+            spec_tps = win_tokens / max(win_sec, 1e-6)
+            base_tps = self.baseline_tps
+
+            if spec_tps < base_tps * self.min_throughput_ratio:
+                # Speculation is currently SLOWER than vanilla single-token decoding!
+                self._good_windows = 0
+                if self.current_draft_len > self.min_draft_len:
+                    # Step down verify depth first (cuts MoE expert-union verify cost)
+                    self.current_draft_len = max(self.min_draft_len, self.current_draft_len - 2)
+                    self._recent_timed.clear()
+                else:
+                    # Already at minimum draft depth and still net negative -> trip circuit breaker!
+                    self._trip_circuit_breaker()
+                return
+
+            if spec_tps >= base_tps * 1.12:
+                # Sustained positive throughput: require 2 consecutive good windows to fully clear backoff
+                self._good_windows += 1
+                if self._good_windows >= 2:
+                    self._consecutive_breaks = 0
+                avg_acc = sum(a for _, a, _ in self._recent_timed) / len(self._recent_timed)
+                if (
+                    self.current_draft_len < self.max_draft_len
+                    and avg_acc >= max(1.2, self.current_draft_len * 0.40)
+                ):
+                    self.current_draft_len = min(self.max_draft_len, self.current_draft_len + 2)
+                self._recent_timed.clear()
+                return
+            # Marginal band [min_throughput_ratio, 1.12x): hold steady without wiping backoff
+            self._recent_timed.clear()
+            return
+
+        # 2. Fallback acceptance-rate adaptation (when wall-clock timing is unavailable / unit tests)
         tot_prop = sum(p for p, _ in self._recent)
         tot_acc = sum(a for _, a in self._recent)
         if tot_prop >= self.min_draft_len * 2:
@@ -124,6 +293,8 @@ class SpeculationGovernor:
     def reset_cooldown(self) -> None:
         self._cooldown_remaining = 0
         self._consecutive_misses = 0
+        self._consecutive_breaks = 0
+        self._good_windows = 0
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +358,6 @@ def rollback_caches(
             if leaf.is_trimmable() and pre_offset + block_len < leaf.max_size:
                 leaf.trim(rejected)
                 continue
-            # After _update_concat (S = block_len > 1), the newly appended S tokens sit at [-block_len:]
             post_k = leaf.keys
             post_v = leaf.values
             if committed_len > 0 and post_k is not None and post_v is not None:
@@ -232,7 +402,6 @@ def is_cache_speculation_safe(target_model: Any, target_cache: list[Any]) -> boo
             continue
         if hasattr(leaf, "is_trimmable") and leaf.is_trimmable():
             continue
-        # Unknown non-trimmable recurrent state (e.g. unsupported SSM) -> unsafe to roll back
         return False
     return True
 
@@ -246,7 +415,6 @@ class _LayerTapProxy(_NNModule):
 
     def __init__(self, wrapped: Any, sink: dict[int, mx.array], idx: int) -> None:
         super().__init__()
-        # Store outside nn.Module parameter dict via object.__setattr__ so weights are untouched
         object.__setattr__(self, "_wrapped", wrapped)
         object.__setattr__(self, "_sink", sink)
         object.__setattr__(self, "_idx", idx)
@@ -271,13 +439,7 @@ def tap_target_layers(
     hyper_collapse_mode: str = "next_attn_hc_in",
     layer_index_offset: int = 0,
 ) -> tuple[mx.array, dict[int, mx.array], list[dict[str, Any]]]:
-    """Run ``target_model(ids, cache=cache)`` and return ``(logits, {idx: hidden}, traces)``.
-
-    For standard/VLM/SWA MLX models (Qwen3, Gemma 4, Llama 3/4, DeepSeek, Mistral,
-    etc.), delegates 100% to native ``target_model(ids, cache=cache)`` while temporarily
-    proxying only ``layer_indices`` so ``embed_scale``, dual SWA/Full masks, and
-    ``logit_softcap`` are preserved bit-for-bit!
-    """
+    """Run ``target_model(ids, cache=cache)`` and return ``(logits, {idx: hidden}, traces)``."""
     from localkvflash.backends.accelerators.dflash2 import (
         _collapse_hyper_stream,
         _get_target_components,
@@ -324,7 +486,11 @@ def tap_target_layers(
         logits = lm_head_fn(out)
         return logits, captured, traces
 
-    # Universal native path for EVERY other MLX model (Gemma 4, Qwen3, Llama 3/4, DeepSeek, etc.)
+    # Fast path when no layer hidden states are requested (e.g. Prompt Lookup on non-Qwen4)
+    if not target_set:
+        logits = target_model(ids, cache=cache)
+        return logits, captured, traces
+
     originals: list[tuple[int, Any]] = []
     layers = inner.layers
     try:

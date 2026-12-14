@@ -941,6 +941,7 @@ def cmd_accel_list(
     table.add_column("Model", style="bold")
     table.add_column("Fmt")
     table.add_column("Auto-Selected", style="green")
+    table.add_column("Draft Precision", style="magenta")
     table.add_column("Recommended Open-Source Draft (1-Click Pull)", style="cyan")
     for m, p in zip(models, plans):
         recs = p.get("recommendations") or []
@@ -952,8 +953,141 @@ def cmd_accel_list(
         sel = p["selected_kind"]
         if p.get("selected_draft_name") and p["selected_kind"] in ("dflash2", "dflash", "eagle3", "standard"):
             sel = f"{sel} ({p['selected_draft_name']})"
-        table.add_row(m["name"], m["format"].upper(), sel, rec_str)
+        prec = p.get("selected_draft_precision") or "—"
+        if p.get("precision_warning"):
+            prec += " ⚠"
+        table.add_row(m["name"], m["format"].upper(), sel, prec, rec_str)
     console.print(table)
+
+
+@accel_app.command("bench")
+def cmd_accel_bench(
+    model: str = typer.Argument(..., help="Local MLX model path or fuzzy name to benchmark"),
+    tokens: int = typer.Option(256, "--tokens", help="Max output tokens per workload"),
+    save: bool = typer.Option(True, "--save/--no-save", help="Persist fastest winner to ~/.localkvflash/accel_profile.json"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
+    """Empirically benchmark vanilla vs local speculative drafts on Code + Story and save hardware winner."""
+    import json as _json
+    import tempfile
+
+    from localkvflash.backends.accelerators.matcher import AccelProfileStore, build_accelerator_plan
+    from localkvflash.backends.mlx_backend import MLXBackend
+    from localkvflash.core.model_discovery import resolve_model_query
+    from localkvflash.core.model_registry import scan_registered_models
+
+    resolved = resolve_model_query(model) or Path(model).expanduser().resolve()
+    scanned = scan_registered_models()
+    plan = build_accelerator_plan(resolved, local_models=scanned.get("models") or [])
+
+    workloads = [
+        ("code", "Write a complete, clean Python LRU cache implementation with type annotations and unit tests."),
+        ("story", "Write a vivid short story about a lighthouse keeper who hears an unusual radio signal in winter."),
+    ]
+    candidates: list[dict[str, Any]] = [{"kind": "async_eval", "name": "Vanilla (no speculation)", "path": "none", "draft_precision": "none"}]
+    for cand in plan.available_local:
+        k = str(cand.get("kind") or "")
+        if k in ("dflash2", "dflash", "mtp", "eagle3", "standard", "prompt_lookup+async_eval"):
+            candidates.append(cand)
+
+    results: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="lkvf_accel_bench_") as tmp_dir:
+        from localkvflash.backends.accelerators import (
+            AsyncPipelineAccelerator,
+            PromptLookupAccelerator,
+        )
+
+        cfg = load_config()
+        cfg.ssd.cache_dir = tmp_dir
+        cfg.ssd.lifecycle = "ephemeral"
+        be = MLXBackend(config=cfg)
+        be.load(str(resolved))
+        try:
+            for cand in candidates:
+                k = str(cand.get("kind") or "")
+                dpath = cand.get("path")
+                if k == "async_eval":
+                    be.accelerator = AsyncPipelineAccelerator()
+                    be.draft_model_path = None
+                elif k in ("dflash2", "dflash", "eagle3", "standard") and dpath:
+                    be.attach_draft_model(dpath)
+                elif k == "mtp":
+                    be.attach_draft_model(None, enable_prompt_lookup=False)
+                else:
+                    be.accelerator = PromptLookupAccelerator()
+                    be.draft_model_path = None
+                wl_rows: dict[str, Any] = {}
+                for wl_name, prompt in workloads:
+                    toks = be.encode_messages([{"role": "user", "content": prompt}], add_generation_prompt=True)
+                    res = be.generate(
+                        session_id=f"bench_{k}_{wl_name}",
+                        prompt_tokens=toks,
+                        max_tokens=tokens,
+                        temperature=0.0,
+                        persist_after_turn=False,
+                    )
+                    m = res.metrics
+                    wl_rows[wl_name] = {
+                        "decode_tps": round(m.decode_tps, 2),
+                        "tokens_per_cycle": round(m.tokens_per_cycle, 2),
+                        "accept_rate": round(m.accept_rate, 3),
+                        "draft_precision": m.draft_precision or cand.get("draft_precision", ""),
+                        "circuit_breaks": m.circuit_breaks,
+                        "stage_ms": m.stage_ms,
+                    }
+                mean_tps = sum(r["decode_tps"] for r in wl_rows.values()) / max(1, len(wl_rows))
+                results.append(
+                    {
+                        "kind": k,
+                        "name": cand.get("name"),
+                        "path": None if dpath == "none" else dpath,
+                        "draft_precision": cand.get("draft_precision", ""),
+                        "mean_tps": round(mean_tps, 2),
+                        "workloads": wl_rows,
+                    }
+                )
+        finally:
+            be.close(run_lifecycle_cleanup=True)
+
+    winner = max(results, key=lambda r: r["mean_tps"]) if results else None
+    if save and winner is not None and winner["kind"] != "async_eval":
+        AccelProfileStore().save_winner(
+            resolved,
+            {
+                "selected_kind": winner["kind"],
+                "selected_draft_path": winner["path"],
+                "draft_precision": winner["draft_precision"],
+                "mean_tps": winner["mean_tps"],
+                "workloads": winner["workloads"],
+            },
+        )
+
+    payload = {"target": str(resolved), "winner": winner, "candidates": results}
+    if json_out:
+        print(_json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+
+    tbl = Table(title=f"Empirical Accelerator Benchmark — {Path(resolved).name}")
+    tbl.add_column("Candidate", style="bold")
+    tbl.add_column("Precision", style="magenta")
+    tbl.add_column("Code tok/s", justify="right")
+    tbl.add_column("Story tok/s", justify="right")
+    tbl.add_column("Mean tok/s", justify="right", style="green")
+    tbl.add_column("tok/cycle", justify="right")
+    for r in results:
+        c = r["workloads"].get("code", {})
+        s = r["workloads"].get("story", {})
+        tbl.add_row(
+            f"{r['kind']} ({r.get('name') or ''})",
+            str(r.get("draft_precision") or "—"),
+            f"{c.get('decode_tps', 0):.1f}",
+            f"{s.get('decode_tps', 0):.1f}",
+            f"{r['mean_tps']:.1f}",
+            f"{c.get('tokens_per_cycle', 1.0):.2f} / {s.get('tokens_per_cycle', 1.0):.2f}",
+        )
+    console.print(tbl)
+    if winner:
+        console.print(f"[green]Winner:[/green] {winner['kind']} ({winner['mean_tps']:.1f} tok/s)" + (" — saved to accel_profile.json" if save else ""))
 
 
 @accel_app.command("pull")

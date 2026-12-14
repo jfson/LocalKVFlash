@@ -5,18 +5,19 @@ MTP heads (e.g., DeepSeek V3/V3.2, Qwen3.5/Qwen4 native MTP, GLM-4.7/5, MiniMax-
 
 - Safely probes the loaded MLX target model for live MTP modules (``mtp``,
   ``mtp_layers``, ``nextn_predict_layers``).
-- Uses ``governor.tap_target_layers`` + ``SpeculationGovernor`` + ``rollback_caches``
-  for 100% lossless greedy equivalence.
-- Strictly fail-safe: if MTP weights were stripped during quantization or an
-  unsupported custom signature is encountered, returns ``can_accelerate() == False``
-  and never breaks model loading or generation.
+- Supports BOTH multi-module MTP stacks AND recursive multi-step drafting
+  (``k = 2..3``) with per-layer MTP KV caching on single-layer multi-step MTP
+  heads (such as Qwen4 / Qwen3.5), raising tokens/cycle beyond shallow 1-step heads.
+- Runs on the unified ``SpeculativeEngine`` with wall-clock ``SpeculationGovernor``,
+  vectorized greedy & Leviathan rejection sampling, and full quad-telemetry.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Callable, Iterator
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator, Sequence
 
 try:
     import mlx.core as mx
@@ -24,15 +25,16 @@ except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
     mx = None  # type: ignore[assignment]
 
 from localkvflash.backends.accelerators.dflash2 import _get_target_components
+from localkvflash.backends.accelerators.engine import (
+    Drafter,
+    DraftProposal,
+    SpeculativeEngine,
+    _apply_top_p_probs,
+)
 from localkvflash.backends.accelerators.governor import (
     SpeculationGovernor,
-    SpeculationStats,
     is_cache_speculation_safe,
-    rollback_caches,
-    snapshot_rotating_caches,
-    tap_target_layers,
 )
-from localkvflash.core.kernel import BasePlugin
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +56,17 @@ def find_native_mtp_modules(target_model: Any) -> list[Any]:
     return []
 
 
-class NativeMTPAccelerator(BasePlugin):
+@dataclass
+class _MTPSession:
+    embed: Any
+    lm_head_fn: Callable[[mx.array], mx.array]
+    last_layer_idx: int
+    cur_hidden: Any
+    mtp_caches: list[Any]
+    cache_supported: list[bool]
+
+
+class NativeMTPAccelerator(Drafter):
     """Zero-download speculative decoder driven by target model's built-in MTP heads."""
 
     def __init__(
@@ -63,10 +75,12 @@ class NativeMTPAccelerator(BasePlugin):
         *,
         num_draft_tokens: int | None = None,
     ) -> None:
-        super().__init__(name="mtp", kind="accelerator")
+        super().__init__(name="mtp", draft_precision="native")
         self.mtp_modules = list(mtp_modules)
-        self.num_draft_tokens = int(num_draft_tokens or max(1, len(self.mtp_modules)))
-        self.stats = SpeculationStats()
+        # Allow recursive multi-step drafting (up to k=3) even when a model ships a single shared MTP layer
+        default_k = max(len(self.mtp_modules), 2) if self.mtp_modules else 1
+        self.num_draft_tokens = int(num_draft_tokens or min(default_k, 3))
+        self.max_draft_tokens = max(self.num_draft_tokens, min(max(len(self.mtp_modules), 3), 4))
 
     @classmethod
     def try_attach(cls, target_model: Any) -> "NativeMTPAccelerator | None":
@@ -80,6 +94,12 @@ class NativeMTPAccelerator(BasePlugin):
     def mode(self) -> str:
         return "mtp"
 
+    def tap_layer_ids(self, target_model: Any) -> list[int]:
+        inner, _, _ = _get_target_components(target_model)
+        if hasattr(inner, "layers") and inner.layers:
+            return [len(inner.layers) - 1]
+        return []
+
     def can_accelerate(self, target_model: Any, target_cache: list[Any]) -> bool:
         if not self.mtp_modules:
             return False
@@ -88,170 +108,235 @@ class NativeMTPAccelerator(BasePlugin):
             return False
         return is_cache_speculation_safe(target_model, target_cache)
 
+    def make_governor(self) -> SpeculationGovernor:
+        return SpeculationGovernor(
+            initial_draft_len=self.num_draft_tokens,
+            min_draft_len=1,
+            max_draft_len=self.max_draft_tokens,
+            max_consecutive_misses=4,
+            cooldown_tokens=12,
+            max_cooldown_tokens=64,
+            min_throughput_ratio=0.98,
+            throughput_window=5,
+        )
+
+    def _make_mtp_caches(self) -> list[Any]:
+        try:
+            from mlx_lm.models.cache import KVCache
+
+            return [KVCache() for _ in self.mtp_modules]
+        except Exception:
+            return [None for _ in self.mtp_modules]
+
+    def begin_session(
+        self,
+        *,
+        target_model: Any,
+        target_cache: list[Any],
+        prompt_tokens: Sequence[int],
+        initial_hidden: Any,
+        first_token: int,
+    ) -> _MTPSession:
+        inner, embed, lm_head_fn = _get_target_components(target_model)
+        last_idx = len(inner.layers) - 1
+        h = initial_hidden[last_idx] if isinstance(initial_hidden, dict) else initial_hidden
+        return _MTPSession(
+            embed=embed,
+            lm_head_fn=lm_head_fn,
+            last_layer_idx=last_idx,
+            cur_hidden=h[:, -1:, :] if h is not None else None,
+            mtp_caches=self._make_mtp_caches(),
+            cache_supported=[True for _ in self.mtp_modules],
+        )
+
+    def _run_mtp_layer(
+        self,
+        session: _MTPSession,
+        mod_idx: int,
+        mtp_head: Any,
+        fused: mx.array,
+    ) -> mx.array:
+        layer = getattr(mtp_head, "transformer_layer", None) or getattr(mtp_head, "layer", None)
+        if layer is None:
+            return fused
+        c = session.mtp_caches[mod_idx] if session.cache_supported[mod_idx] else None
+        if c is not None:
+            try:
+                return layer(fused, mask=None, cache=c)
+            except Exception:
+                session.cache_supported[mod_idx] = False
+                session.mtp_caches[mod_idx] = None
+        return layer(fused, mask=None, cache=None)
+
     def _predict_next_from_mtp(
         self,
+        session: _MTPSession,
+        mod_idx: int,
         mtp_head: Any,
         prev_hidden: mx.array,
         tok_emb: mx.array,
-        lm_head_fn: Callable[[mx.array], mx.array],
-    ) -> tuple[int, mx.array]:
-        """Run one MTP head step and return ``(draft_token_id, next_hidden)``."""
-        # Standard DeepSeek-V3 / Qwen3.5 / GLM MTP head structure:
-        #   enorm(tok_emb) + hnorm(prev_hidden) -> eh_proj -> transformer block -> shared_head/norm -> lm_head
+        temperature: float,
+        top_p: float,
+    ) -> tuple[int, mx.array, Any | None]:
+        """Run one MTP head step and return ``(draft_token_id, next_hidden, optional_probs)``."""
         if hasattr(mtp_head, "eh_proj"):
             e = mtp_head.enorm(tok_emb) if hasattr(mtp_head, "enorm") else tok_emb
             h = mtp_head.hnorm(prev_hidden) if hasattr(mtp_head, "hnorm") else prev_hidden
             fused = mtp_head.eh_proj(mx.concatenate([e, h], axis=-1))
-            if hasattr(mtp_head, "transformer_layer"):
-                out_h = mtp_head.transformer_layer(fused, mask=None, cache=None)
-            elif hasattr(mtp_head, "layer"):
-                out_h = mtp_head.layer(fused, mask=None, cache=None)
-            else:
-                out_h = fused
+            out_h = self._run_mtp_layer(session, mod_idx, mtp_head, fused)
             if hasattr(mtp_head, "shared_head") and callable(mtp_head.shared_head):
                 logits = mtp_head.shared_head(out_h)
             else:
                 normed = mtp_head.norm(out_h) if hasattr(mtp_head, "norm") else out_h
-                logits = lm_head_fn(normed)
-            tok_id = int(mx.argmax(logits[:, -1, :], axis=-1).item())
-            return tok_id, out_h
-
-        # Direct callable MTP head: `mtp_head(prev_hidden, tok_emb)` -> hidden or logits
-        out = mtp_head(prev_hidden, tok_emb)
-        if isinstance(out, tuple):
-            out_h, logits = out[0], out[1]
+                logits = session.lm_head_fn(normed)
         else:
-            out_h = out
-            logits = lm_head_fn(out_h)
-        tok_id = int(mx.argmax(logits[:, -1, :], axis=-1).item())
-        return tok_id, out_h
+            out = mtp_head(prev_hidden, tok_emb)
+            if isinstance(out, tuple):
+                out_h, logits = out[0], out[1]
+            else:
+                out_h = out
+                logits = session.lm_head_fn(out_h)
+
+        last_lg = logits[:, -1, :]  # [1, V]
+        if temperature > 0.0:
+            probs = _apply_top_p_probs(last_lg, temperature=temperature, top_p=top_p)[0]
+            tok_id = int(mx.random.categorical(mx.log(probs + 1e-12)).item())
+            return tok_id, out_h, probs
+        tok_id = int(mx.argmax(last_lg, axis=-1).item())
+        return tok_id, out_h, None
+
+    def propose(
+        self,
+        session: _MTPSession,
+        *,
+        anchor_token: int,
+        max_k: int,
+        temperature: float,
+        top_p: float,
+    ) -> DraftProposal:
+        if session.cur_hidden is None or max_k <= 0:
+            return DraftProposal(tokens=[])
+        k = min(int(max_k), self.max_draft_tokens)
+        pre_offsets = [
+            int(c.offset) if (c is not None and hasattr(c, "offset")) else 0
+            for c in session.mtp_caches
+        ]
+        draft_tokens: list[int] = []
+        probs_list: list[Any] = []
+        h_step = session.cur_hidden
+        t_step = anchor_token
+
+        try:
+            for step in range(k):
+                mod_idx = min(step, len(self.mtp_modules) - 1)
+                tok_emb = session.embed(mx.array([[t_step]], dtype=mx.int32))
+                d_tok, h_step, p_step = self._predict_next_from_mtp(
+                    session,
+                    mod_idx,
+                    self.mtp_modules[mod_idx],
+                    h_step,
+                    tok_emb,
+                    temperature=temperature,
+                    top_p=top_p,
+                )
+                draft_tokens.append(d_tok)
+                if p_step is not None:
+                    probs_list.append(p_step)
+                t_step = d_tok
+        except Exception as exc:
+            logger.warning("Native MTP draft step failed (%s); falling back to single step", exc)
+            draft_tokens = []
+            probs_list = []
+        finally:
+            # Always trim speculative entries from MTP caches; committed hidden states re-anchor cleanly
+            for c, pre_off in zip(session.mtp_caches, pre_offsets, strict=True):
+                if c is not None and hasattr(c, "offset") and hasattr(c, "trim"):
+                    delta = int(c.offset) - pre_off
+                    if delta > 0 and c.is_trimmable():
+                        c.trim(delta)
+
+        draft_probs = mx.stack(probs_list, axis=0) if (probs_list and len(probs_list) == len(draft_tokens)) else None
+        return DraftProposal(tokens=draft_tokens, draft_probs=draft_probs)
+
+    def on_commit(
+        self,
+        session: _MTPSession,
+        *,
+        verify_ids: list[int],
+        committed_len: int,
+        bonus_token: int,
+        captured_hidden: dict[int, Any],
+    ) -> None:
+        step_h = captured_hidden.get(session.last_layer_idx)
+        if step_h is None:
+            return
+        # Advance primary MTP KV cache over committed prefix tokens if transformer_layer uses cache
+        if committed_len > 1 and session.cache_supported and session.cache_supported[0]:
+            mtp0 = self.mtp_modules[0]
+            if hasattr(mtp0, "eh_proj") and (hasattr(mtp0, "transformer_layer") or hasattr(mtp0, "layer")):
+                try:
+                    c_embs = session.embed(mx.array([verify_ids[: committed_len - 1]], dtype=mx.int32))
+                    e = mtp0.enorm(c_embs) if hasattr(mtp0, "enorm") else c_embs
+                    h_in = mtp0.hnorm(step_h[:, : committed_len - 1, :]) if hasattr(mtp0, "hnorm") else step_h[:, : committed_len - 1, :]
+                    fused = mtp0.eh_proj(mx.concatenate([e, h_in], axis=-1))
+                    _ = self._run_mtp_layer(session, 0, mtp0, fused)
+                except Exception:
+                    session.cache_supported[0] = False
+                    session.mtp_caches[0] = None
+        session.cur_hidden = step_h[:, committed_len - 1 : committed_len, :]
+
+    def on_fallback_step(
+        self,
+        session: _MTPSession,
+        *,
+        emitted_token: int,
+        captured_hidden: dict[int, Any] | None = None,
+        reanchored: bool = False,
+    ) -> None:
+        if captured_hidden and session.last_layer_idx in captured_hidden:
+            if reanchored:
+                session.mtp_caches = self._make_mtp_caches()
+            session.cur_hidden = captured_hidden[session.last_layer_idx][:, -1:, :]
+        elif not captured_hidden:
+            session.cur_hidden = None
 
     def decode_loop(
         self,
         *,
         target_model: Any,
         target_cache: list[Any],
-        initial_hidden: mx.array,
+        initial_hidden: Any,
         first_token: int,
         sample_fn: Callable[[mx.array], mx.array],
         max_tokens: int,
         eos_token_ids: set[int],
         temperature: float = 0.0,
+        top_p: float = 0.95,
         cancel_event: threading.Event | None = None,
     ) -> Iterator[int]:
-        if max_tokens <= 0:
-            return
-
-        inner, embed, lm_head_fn = _get_target_components(target_model)
-        last_layer_idx = len(inner.layers) - 1
-        governor = SpeculationGovernor(
-            initial_draft_len=self.num_draft_tokens,
-            min_draft_len=1,
-            max_draft_len=max(1, len(self.mtp_modules)),
-            max_consecutive_misses=5,
-            cooldown_tokens=6,
+        return SpeculativeEngine.run(
+            self,
+            target_model=target_model,
+            target_cache=target_cache,
+            prompt_tokens=(),
+            initial_hidden=initial_hidden,
+            first_token=first_token,
+            sample_fn=sample_fn,
+            max_tokens=max_tokens,
+            eos_token_ids=eos_token_ids,
+            temperature=temperature,
+            top_p=top_p,
+            cancel_event=cancel_event,
         )
-
-        emitted = 1
-        yield first_token
-        if first_token in eos_token_ids or emitted >= max_tokens:
-            return
-
-        current_token = first_token
-        cur_hidden = initial_hidden[:, -1:, :]
-
-        while emitted < max_tokens:
-            if cancel_event is not None and cancel_event.is_set():
-                break
-
-            draft_tokens: list[int] = []
-            if governor.should_speculate() and (max_tokens - emitted) >= 2:
-                k = min(governor.current_draft_len, len(self.mtp_modules), max_tokens - emitted)
-                h_step = cur_hidden
-                t_step = current_token
-                try:
-                    for idx in range(k):
-                        tok_emb = embed(mx.array([[t_step]], dtype=mx.int32))
-                        d_tok, h_step = self._predict_next_from_mtp(
-                            self.mtp_modules[idx], h_step, tok_emb, lm_head_fn
-                        )
-                        draft_tokens.append(d_tok)
-                        t_step = d_tok
-                except Exception as exc:
-                    logger.warning("Native MTP draft step failed (%s); falling back to single step", exc)
-                    draft_tokens = []
-
-            verify_ids_list = [current_token] + draft_tokens
-            block_len = len(verify_ids_list)
-            verify_ids = mx.array([verify_ids_list], dtype=mx.int32)
-            rotating_snaps = snapshot_rotating_caches(target_cache)
-
-            target_logits, captured, rollback_traces = tap_target_layers(
-                target_model,
-                verify_ids,
-                target_cache,
-                [last_layer_idx],
-                capture_rollback=bool(draft_tokens),
-            )
-            step_hidden = captured[last_layer_idx]
-
-            if temperature <= 0.0:
-                target_preds = [int(x) for x in mx.argmax(target_logits[0], axis=-1).tolist()]
-            else:
-                target_preds = [
-                    int(sample_fn(target_logits[:, i : i + 1, :]).item())
-                    for i in range(block_len)
-                ]
-
-            accepted = 0
-            for i in range(len(draft_tokens)):
-                if target_preds[i] == draft_tokens[i]:
-                    accepted += 1
-                else:
-                    break
-
-            committed_len = 1 + accepted
-            bonus_token = int(target_preds[accepted])
-
-            if block_len - committed_len > 0:
-                rollback_caches(
-                    target_cache,
-                    committed_len=committed_len,
-                    block_len=block_len,
-                    rotating_snaps=rotating_snaps,
-                    qwen4_traces=rollback_traces,
-                )
-
-            cur_hidden = step_hidden[:, committed_len - 1 : committed_len, :]
-            if draft_tokens:
-                governor.record(len(draft_tokens), accepted)
-                self.stats.steps += 1
-                self.stats.draft_proposed += len(draft_tokens)
-                self.stats.draft_accepted += accepted
-            else:
-                self.stats.fallback_steps += 1
-            self.stats.tokens_emitted += accepted + 1
-
-            confirmed = draft_tokens[:accepted] + [bonus_token]
-            stopped = False
-            for tok_id in confirmed:
-                if emitted >= max_tokens:
-                    stopped = True
-                    break
-                emitted += 1
-                yield tok_id
-                if tok_id in eos_token_ids:
-                    stopped = True
-                    break
-            if stopped:
-                break
-            current_token = bonus_token
 
     def status(self) -> dict[str, Any]:
         return {
             **super().status(),
             "mode": self.mode,
-            "draft_model": f"built-in ({len(self.mtp_modules)} MTP head(s))",
-            "avg_tokens_per_step": round(self.stats.avg_tokens_per_step, 2),
-            "accept_rate": round(self.stats.accept_rate, 3),
+            "draft_model": f"built-in ({len(self.mtp_modules)} MTP head(s), k≤{self.max_draft_tokens})",
+            **self.stats.to_telemetry(
+                draft_precision=self.draft_precision,
+                precision_warning=self.precision_warning,
+                baseline_tps_est=self._last_baseline_tps,
+            ),
         }

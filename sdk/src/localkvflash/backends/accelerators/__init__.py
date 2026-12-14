@@ -29,6 +29,14 @@ from localkvflash.backends.accelerators.eagle3 import (
     Eagle3Accelerator,
     is_eagle3_model_dir,
 )
+from localkvflash.backends.accelerators.engine import (
+    Drafter,
+    DraftPrecisionInfo,
+    DraftProposal,
+    SpeculativeEngine,
+    detect_draft_precision,
+    verify_and_accept_block,
+)
 from localkvflash.backends.accelerators.governor import (
     SpeculationGovernor,
     SpeculationStats,
@@ -39,6 +47,7 @@ from localkvflash.backends.accelerators.governor import (
 )
 from localkvflash.backends.accelerators.matcher import (
     OPEN_SOURCE_DRAFT_MANIFEST,
+    AccelProfileStore,
     AcceleratorMatchPlan,
     AcceleratorRecommendation,
     build_accelerator_plan,
@@ -145,21 +154,27 @@ def load_accelerator(
 
 __all__ = [
     "OPEN_SOURCE_DRAFT_MANIFEST",
+    "AccelProfileStore",
     "AcceleratorMatchPlan",
     "AcceleratorRecommendation",
     "AsyncPipelineAccelerator",
     "DFlash2Accelerator",
+    "Drafter",
+    "DraftPrecisionInfo",
+    "DraftProposal",
     "Eagle3Accelerator",
     "NGramMatcher",
     "NativeMTPAccelerator",
     "PromptLookupAccelerator",
     "SpeculationGovernor",
     "SpeculationStats",
+    "SpeculativeEngine",
     "StandardDraftAccelerator",
     "async_decode_loop",
     "build_accelerator_plan",
     "detect_builtin_mtp",
     "detect_draft_kind",
+    "detect_draft_precision",
     "find_native_mtp_modules",
     "is_cache_speculation_safe",
     "is_dflash2_model_dir",
@@ -170,4 +185,5 @@ __all__ = [
     "rollback_caches",
     "snapshot_rotating_caches",
     "tap_target_layers",
+    "verify_and_accept_block",
 ]

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "localkvflash"
-version = "0.2.1"
+version = "0.3.0"
 description = "Expand your laptop's unified RAM for local LLMs — 4 KiB NVMe SSD KV-Cache SDK, CLI & 6-tier lossless speculative engine (macOS / Windows / Linux)"
 readme = "README.md"
 license = { text = "MIT" }

@@ -12,7 +12,7 @@ mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 if [ ! -x "$PY_BIN" ]; then
   echo "[LocalKVFlash] Creating isolated Python runtime in $VENV_DIR ..."
   CPU_WHL_IDX="https://abetlen.github.io/llama-cpp-python/whl/cpu"
-  GH_WHL="https://github.com/jfson/LocalKVFlash/releases/download/v0.2.1/localkvflash-0.2.1-py3-none-any.whl"
+  GH_WHL="https://github.com/jfson/LocalKVFlash/releases/download/v0.3.0/localkvflash-0.3.0-py3-none-any.whl"
   if command -v uv >/dev/null 2>&1; then
     uv venv "$VENV_DIR" --python 3.12
     uv pip install --python "$PY_BIN" --extra-index-url "$CPU_WHL_IDX" "localkvflash[llama-cpp] @ $GH_WHL" || uv pip install --python "$PY_BIN" "$GH_WHL"

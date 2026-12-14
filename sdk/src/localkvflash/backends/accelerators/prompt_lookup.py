@@ -3,32 +3,28 @@
 Works on 100% of open-source models (including brand-new future models, MLX &
 GGUF) with ZERO extra weights and ZERO extra memory:
 - Maintains an O(1) incremental N-gram suffix table over prompt + generated tokens.
-- When a trailing 2..4-gram matches earlier context (code edits, RAG docs,
-  tool JSON, multi-turn chat, boilerplate), proposes a candidate draft block
-  and verifies it in ONE batched forward pass with 100% lossless exact rollback.
-- When no N-gram matches (or when ``SpeculationGovernor`` cools down on purely
-  novel prose), falls back instantaneously to double-buffered ``mx.async_eval``
+- Runs on the unified ``SpeculativeEngine``: when a trailing 4..5-gram matches
+  earlier context, proposes a candidate draft block and verifies in ONE batched
+  forward pass with 100% lossless exact rollback; when no N-gram matches (or
+  during cooldown), stays instantaneously in double-buffered ``mx.async_eval``
   single-token decoding — guaranteeing zero speed regression.
 """
 
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Sequence
 
-try:
-    import mlx.core as mx
-except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
-    mx = None  # type: ignore[assignment]
-
+from localkvflash.backends.accelerators.engine import (
+    Drafter,
+    DraftProposal,
+    SpeculativeEngine,
+)
 from localkvflash.backends.accelerators.governor import (
     SpeculationGovernor,
-    SpeculationStats,
     is_cache_speculation_safe,
-    rollback_caches,
-    snapshot_rotating_caches,
 )
-from localkvflash.core.kernel import BasePlugin
 
 
 class NGramMatcher:
@@ -103,7 +99,16 @@ class NGramMatcher:
         return []
 
 
-class PromptLookupAccelerator(BasePlugin):
+@dataclass
+class _PromptLookupSession:
+    matcher: NGramMatcher
+    min_draft_len: int
+
+    def peek_has_match(self) -> bool:
+        return bool(self.matcher.propose(self.min_draft_len))
+
+
+class PromptLookupAccelerator(Drafter):
     """Universal zero-VRAM adaptive Prompt Lookup (N-gram) + async_eval plugin.
 
     Uses strict 4..5-gram matching so novel prose/thinking pays 0% speculation
@@ -119,21 +124,88 @@ class PromptLookupAccelerator(BasePlugin):
         max_draft_len: int = 12,
         ngram_orders: tuple[int, ...] = (5, 4),
     ) -> None:
-        super().__init__(name="prompt_lookup", kind="accelerator")
+        super().__init__(name="prompt_lookup", draft_precision="zero_vram")
         self.initial_draft_len = initial_draft_len
         self.min_draft_len = min_draft_len
         self.max_draft_len = max_draft_len
         self.ngram_orders = ngram_orders
 
-        # Lifetime telemetry
-        self.stats = SpeculationStats()
-
     @property
     def mode(self) -> str:
         return "prompt_lookup+async_eval"
 
+    @property
+    def calibrate_baseline(self) -> bool:
+        # Prompt Lookup naturally measures baseline during unmatched async_eval steps (zero calibration cost!)
+        return False
+
     def can_accelerate(self, target_model: Any, target_cache: list[Any]) -> bool:
         return is_cache_speculation_safe(target_model, target_cache)
+
+    def make_governor(self) -> SpeculationGovernor:
+        return SpeculationGovernor(
+            initial_draft_len=self.initial_draft_len,
+            min_draft_len=self.min_draft_len,
+            max_draft_len=self.max_draft_len,
+            max_consecutive_misses=4,
+            cooldown_tokens=10,
+            max_cooldown_tokens=64,
+            min_throughput_ratio=0.98,
+            throughput_window=5,
+        )
+
+    def begin_session(
+        self,
+        *,
+        target_model: Any,
+        target_cache: list[Any],
+        prompt_tokens: Sequence[int],
+        initial_hidden: Any,
+        first_token: int,
+    ) -> _PromptLookupSession:
+        matcher = NGramMatcher(
+            prompt_tokens,
+            ngram_orders=self.ngram_orders,
+            min_draft_len=self.min_draft_len,
+        )
+        matcher.append(first_token)
+        return _PromptLookupSession(matcher=matcher, min_draft_len=self.min_draft_len)
+
+    def propose(
+        self,
+        session: _PromptLookupSession,
+        *,
+        anchor_token: int,
+        max_k: int,
+        temperature: float,
+        top_p: float,
+    ) -> DraftProposal:
+        tokens = session.matcher.propose(max_k)
+        return DraftProposal(tokens=tokens, draft_probs=None)
+
+    def on_commit(
+        self,
+        session: _PromptLookupSession,
+        *,
+        verify_ids: list[int],
+        committed_len: int,
+        bonus_token: int,
+        captured_hidden: dict[int, Any],
+    ) -> None:
+        # verify_ids[0] was already appended; append newly confirmed draft prefix + bonus token
+        for tok_id in verify_ids[1:committed_len]:
+            session.matcher.append(tok_id)
+        session.matcher.append(bonus_token)
+
+    def on_fallback_step(
+        self,
+        session: _PromptLookupSession,
+        *,
+        emitted_token: int,
+        captured_hidden: dict[int, Any] | None = None,
+        reanchored: bool = False,
+    ) -> None:
+        session.matcher.append(emitted_token)
 
     def decode_loop(
         self,
@@ -141,163 +213,38 @@ class PromptLookupAccelerator(BasePlugin):
         target_model: Any,
         target_cache: list[Any],
         prompt_tokens: Sequence[int],
-        first_token: mx.array,
-        sample_fn: Callable[[mx.array], mx.array],
+        first_token: Any,
+        sample_fn: Callable[[Any], Any],
         max_tokens: int,
         eos_token_ids: set[int],
         temperature: float = 0.0,
+        top_p: float = 0.95,
         cancel_event: threading.Event | None = None,
     ) -> Iterator[int]:
         """Hybrid adaptive N-gram speculation + double-buffered ``mx.async_eval``."""
-        if max_tokens <= 0:
-            return
-
-        from localkvflash.backends.accelerators.dflash2 import (
-            _get_target_components,
-            _is_qwen4_hyper_model,
-            forward_target_with_hidden,
+        return SpeculativeEngine.run(
+            self,
+            target_model=target_model,
+            target_cache=target_cache,
+            prompt_tokens=prompt_tokens,
+            initial_hidden=None,
+            first_token=first_token,
+            sample_fn=sample_fn,
+            max_tokens=max_tokens,
+            eos_token_ids=eos_token_ids,
+            temperature=temperature,
+            top_p=top_p,
+            cancel_event=cancel_event,
         )
-
-        inner, _, _ = _get_target_components(target_model)
-        is_qwen4 = _is_qwen4_hyper_model(inner)
-
-        matcher = NGramMatcher(prompt_tokens, ngram_orders=self.ngram_orders)
-        governor = SpeculationGovernor(
-            initial_draft_len=self.initial_draft_len,
-            min_draft_len=self.min_draft_len,
-            max_draft_len=self.max_draft_len,
-        )
-
-        # Materialize & emit first token (produced by prefill)
-        first_id = int(first_token.item())
-        emitted = 1
-        matcher.append(first_id)
-        yield first_id
-        if first_id in eos_token_ids or emitted >= max_tokens:
-            return
-
-        current_id = first_id
-        # Pending async single-token future (used when falling back to async_eval pipeline)
-        pending_tok_mx: mx.array | None = None
-
-        def _launch_single_async(tok_id: int) -> mx.array:
-            logits = target_model(mx.array([[tok_id]], dtype=mx.int32), cache=target_cache)
-            nxt = sample_fn(logits)
-            mx.async_eval(nxt)
-            return nxt
-
-        while emitted < max_tokens:
-            if cancel_event is not None and cancel_event.is_set():
-                break
-
-            remaining_budget = max_tokens - emitted
-            # Only attempt speculative batch if no pending single-step is in flight
-            draft_tokens: list[int] = []
-            if pending_tok_mx is None and remaining_budget >= 2 and governor.should_speculate():
-                k = min(governor.current_draft_len, remaining_budget)
-                draft_tokens = matcher.propose(k)
-
-            if draft_tokens:
-                # Speculative batched verification of [current_id] + draft_tokens
-                verify_ids_list = [current_id] + draft_tokens
-                block_len = len(verify_ids_list)
-                verify_ids = mx.array([verify_ids_list], dtype=mx.int32)
-                rotating_snaps = snapshot_rotating_caches(target_cache)
-
-                rollback_traces: list[dict[str, Any]] = []
-                if is_qwen4:
-                    target_logits, _, rollback_traces = forward_target_with_hidden(
-                        target_model,
-                        verify_ids,
-                        target_cache,
-                        [0],
-                        capture_rollback=True,
-                    )
-                else:
-                    target_logits = target_model(verify_ids, cache=target_cache)
-
-                if temperature <= 0.0:
-                    target_preds = [int(x) for x in mx.argmax(target_logits[0], axis=-1).tolist()]
-                else:
-                    target_preds = [
-                        int(sample_fn(target_logits[:, i : i + 1, :]).item())
-                        for i in range(block_len)
-                    ]
-
-                accepted = 0
-                for i in range(len(draft_tokens)):
-                    if target_preds[i] == draft_tokens[i]:
-                        accepted += 1
-                    else:
-                        break
-
-                committed_len = 1 + accepted
-                bonus_token = int(target_preds[accepted])
-
-                if block_len - committed_len > 0:
-                    rollback_caches(
-                        target_cache,
-                        committed_len=committed_len,
-                        block_len=block_len,
-                        rotating_snaps=rotating_snaps,
-                        qwen4_traces=rollback_traces,
-                    )
-
-                governor.record(len(draft_tokens), accepted)
-                self.stats.steps += 1
-                self.stats.draft_proposed += len(draft_tokens)
-                self.stats.draft_accepted += accepted
-                self.stats.tokens_emitted += accepted + 1
-
-                confirmed = draft_tokens[:accepted] + [bonus_token]
-                stopped = False
-                for tok_id in confirmed:
-                    if emitted >= max_tokens:
-                        stopped = True
-                        break
-                    emitted += 1
-                    matcher.append(tok_id)
-                    yield tok_id
-                    if tok_id in eos_token_ids:
-                        stopped = True
-                        break
-                if stopped:
-                    break
-                current_id = bonus_token
-            else:
-                # Zero-overhead double-buffered async_eval single-token path
-                if pending_tok_mx is None:
-                    pending_tok_mx = _launch_single_async(current_id)
-
-                next_id = int(pending_tok_mx.item())
-                pending_tok_mx = None
-                self.stats.fallback_steps += 1
-                self.stats.tokens_emitted += 1
-
-                emitted += 1
-                matcher.append(next_id)
-                current_id = next_id
-                yield next_id
-                if next_id in eos_token_ids or emitted >= max_tokens:
-                    break
-
-                # If next step won't speculate (no N-gram match or in cooldown), pipeline GPU immediately!
-                next_budget = max_tokens - emitted
-                will_spec = (
-                    next_budget >= 2
-                    and not governor.in_cooldown
-                    and bool(matcher.propose(min(governor.current_draft_len, next_budget)))
-                )
-                if not will_spec:
-                    pending_tok_mx = _launch_single_async(current_id)
 
     def status(self) -> dict[str, Any]:
         return {
             **super().status(),
             "mode": self.mode,
             "draft_model": None,
-            "avg_tokens_per_step": round(self.stats.avg_tokens_per_step, 2),
-            "spec_steps": self.stats.steps,
-            "fallback_steps": self.stats.fallback_steps,
-            "accept_rate": round(self.stats.accept_rate, 3),
+            **self.stats.to_telemetry(
+                draft_precision=self.draft_precision,
+                precision_warning=self.precision_warning,
+                baseline_tps_est=self._last_baseline_tps,
+            ),
         }

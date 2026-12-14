@@ -30,17 +30,15 @@ from mlx_lm.utils import (
 from localkvflash.backends.accelerators import (
     AsyncPipelineAccelerator,
     DFlash2Accelerator,
+    Drafter,
     Eagle3Accelerator,
     NativeMTPAccelerator,
     PromptLookupAccelerator,
+    SpeculativeEngine,
     StandardDraftAccelerator,
     async_decode_loop,
     load_accelerator,
     tap_target_layers,
-)
-from localkvflash.backends.accelerators.dflash2 import (
-    _get_target_components,
-    forward_target_with_hidden,
 )
 from localkvflash.backends.base import CacheBackend, GenerationMetrics, GenerationResult
 from localkvflash.config import LFConfig
@@ -131,6 +129,7 @@ class MLXBackend(CacheBackend):
         num_draft_tokens: int = 3,
         dflash_block_size: int | None = None,
         enable_prompt_lookup: bool = True,
+        auto_stack: bool = True,
     ) -> dict[str, Any]:
         """Attach an open-source speculative draft (DFlash2/DFlash/EAGLE-3/Standard) or auto zero-VRAM tier."""
         with self.scheduler.inference_lock:
@@ -141,7 +140,7 @@ class MLXBackend(CacheBackend):
                     target_model=self.model,
                     target_model_path=self.model_path,
                     enable_prompt_lookup=enable_prompt_lookup,
-                    auto_stack=True,
+                    auto_stack=auto_stack,
                 )
                 self.clear_device_cache()
                 return self.accelerator_info()
@@ -153,7 +152,7 @@ class MLXBackend(CacheBackend):
                 num_draft_tokens=num_draft_tokens,
                 dflash_block_size=dflash_block_size,
                 enable_prompt_lookup=enable_prompt_lookup,
-                auto_stack=True,
+                auto_stack=auto_stack,
             )
             self.draft_model_path = p if getattr(self.accelerator, "draft_path", None) or isinstance(self.accelerator, StandardDraftAccelerator) else None
             return self.accelerator_info()
@@ -661,51 +660,48 @@ class MLXBackend(CacheBackend):
             matched = res.matched_tokens
             remaining = tokens[matched:]
 
-            use_dflash2 = (
-                isinstance(self.accelerator, DFlash2Accelerator)
-                and self.accelerator.can_accelerate(self.model, prompt_cache)
-            )
-            use_mtp = (
-                not use_dflash2
-                and isinstance(self.accelerator, NativeMTPAccelerator)
-                and self.accelerator.can_accelerate(self.model, prompt_cache)
-            )
-            use_eagle3 = (
-                not use_dflash2
-                and not use_mtp
-                and isinstance(self.accelerator, Eagle3Accelerator)
+            use_drafter = (
+                isinstance(self.accelerator, Drafter)
                 and self.accelerator.can_accelerate(self.model, prompt_cache)
             )
             use_std_draft = (
-                not use_dflash2
-                and not use_mtp
-                and not use_eagle3
+                not use_drafter
                 and isinstance(self.accelerator, StandardDraftAccelerator)
                 and self.accelerator.can_accelerate(prompt_cache)
-            )
-            use_prompt_lookup = (
-                not use_dflash2
-                and not use_mtp
-                and not use_eagle3
-                and not use_std_draft
-                and isinstance(self.accelerator, PromptLookupAccelerator)
-                and self.accelerator.can_accelerate(self.model, prompt_cache)
             )
 
             active_accel_mode = (
                 self.accelerator.mode
-                if (use_dflash2 or use_mtp or use_eagle3 or use_std_draft or use_prompt_lookup)
+                if (use_drafter or use_std_draft)
                 else "async_eval"
             )
+            tap_ids = self.accelerator.tap_layer_ids(self.model) if use_drafter else []
+            tap_opts = self.accelerator.tap_options() if use_drafter else {}
 
             sample_mx = lambda lg: _sample_next_token_mx(lg, temperature=temperature, top_p=top_p)
+
+            # Snapshot lifetime speculation counters so GenerationMetrics reports exact per-turn deltas
+            _st_obj = getattr(self.accelerator, "stats", None)
+            _pre_st = (
+                (
+                    _st_obj.steps,
+                    _st_obj.draft_proposed,
+                    _st_obj.draft_accepted,
+                    _st_obj.tokens_emitted,
+                    _st_obj.fallback_steps,
+                    _st_obj.circuit_breaks,
+                    _st_obj.draft_seconds,
+                    _st_obj.verify_seconds,
+                    _st_obj.rollback_seconds,
+                )
+                if _st_obj is not None
+                else None
+            )
 
             # Chunked prefill for uncached suffix
             t_pf0 = time.perf_counter()
             logits = None
-            dflash_hidden: Optional[mx.array] = None
-            mtp_hidden: Optional[mx.array] = None
-            eagle3_hidden: Optional[mx.array] = None
+            tapped_hidden: Optional[dict[int, mx.array]] = None
             prefill_count = 0
 
             # Shared Agent `system + tools` boundary checkpointing:
@@ -721,11 +717,9 @@ class MLXBackend(CacheBackend):
             def _eval_prefill_span(
                 span_tokens: list[int],
                 capture_final_hidden: bool,
-            ) -> tuple[mx.array, Optional[mx.array], Optional[mx.array], Optional[mx.array], int]:
+            ) -> tuple[mx.array, Optional[dict[int, mx.array]], int]:
                 nonlocal logits
-                df_h = None
-                m_h = None
-                e3_h = None
+                cap_h: Optional[dict[int, mx.array]] = None
                 cnt = 0
                 step = self.prefill_step_size
                 for off in range(0, len(span_tokens), step):
@@ -734,37 +728,21 @@ class MLXBackend(CacheBackend):
                     chunk = span_tokens[off : off + step]
                     is_last = capture_final_hidden and ((off + step) >= len(span_tokens))
                     x = mx.array(chunk)[None, :]
-                    if is_last and use_dflash2:
-                        logits, df_h, _ = forward_target_with_hidden(
+                    if is_last and use_drafter and tap_ids:
+                        logits, cap_h, _ = tap_target_layers(
                             self.model,
                             x,
                             prompt_cache,
-                            self.accelerator.cfg.target_layer_ids,
+                            tap_ids,
                             capture_rollback=False,
-                            hyper_collapse_mode=self.accelerator.hyper_collapse_mode,
-                            layer_index_offset=self.accelerator.layer_index_offset,
+                            **tap_opts,
                         )
-                        mx.eval(logits, df_h)
-                    elif is_last and use_mtp:
-                        inner_m, _, _ = _get_target_components(self.model)
-                        last_idx = len(inner_m.layers) - 1
-                        logits, cap_m, _ = tap_target_layers(
-                            self.model, x, prompt_cache, [last_idx], capture_rollback=False
-                        )
-                        m_h = cap_m[last_idx]
-                        mx.eval(logits, m_h)
-                    elif is_last and use_eagle3:
-                        aux_ids = self.accelerator.cfg.aux_layer_ids
-                        logits, cap_e, _ = tap_target_layers(
-                            self.model, x, prompt_cache, aux_ids, capture_rollback=False
-                        )
-                        e3_h = mx.concatenate([cap_e[i] for i in aux_ids], axis=-1)
-                        mx.eval(logits, e3_h)
+                        mx.eval(logits, *cap_h.values())
                     else:
                         logits = self.model(x, cache=prompt_cache)
                         mx.eval(logits)
                     cnt += len(chunk)
-                return logits, df_h, m_h, e3_h, cnt
+                return logits, cap_h, cnt
 
             if use_std_draft:
                 # StandardDraftAccelerator handles prefill of remaining tokens internally
@@ -801,7 +779,7 @@ class MLXBackend(CacheBackend):
                         sys_delta = tokens[matched:prefix_boundary_tokens]
                         user_delta = tokens[prefix_boundary_tokens:]
                         if sys_delta:
-                            logits, _, _, _, c1 = _eval_prefill_span(sys_delta, capture_final_hidden=False)
+                            logits, _, c1 = _eval_prefill_span(sys_delta, capture_final_hidden=False)
                             prefill_count += c1
                             if cancel_event is None or not cancel_event.is_set():
                                 self.scheduler.register_hot_session(
@@ -817,12 +795,12 @@ class MLXBackend(CacheBackend):
                                     gc_old_checkpoints=False,
                                 )
                         if user_delta and (cancel_event is None or not cancel_event.is_set()):
-                            logits, dflash_hidden, mtp_hidden, eagle3_hidden, c2 = _eval_prefill_span(
+                            logits, tapped_hidden, c2 = _eval_prefill_span(
                                 user_delta, capture_final_hidden=True
                             )
                             prefill_count += c2
                     else:
-                        logits, dflash_hidden, mtp_hidden, eagle3_hidden, c1 = _eval_prefill_span(
+                        logits, tapped_hidden, c1 = _eval_prefill_span(
                             remaining, capture_final_hidden=True
                         )
                         prefill_count += c1
@@ -833,7 +811,7 @@ class MLXBackend(CacheBackend):
                     if all_trimmable and len(tokens) > 0:
                         for lc in prompt_cache:
                             lc.trim(1)
-                        logits, dflash_hidden, mtp_hidden, eagle3_hidden, c1 = _eval_prefill_span(
+                        logits, tapped_hidden, c1 = _eval_prefill_span(
                             [tokens[-1]], capture_final_hidden=True
                         )
                         prefill_count = c1
@@ -880,55 +858,19 @@ class MLXBackend(CacheBackend):
                     prev_text = ""
                     t_dec0 = time.perf_counter()
 
-                    if use_dflash2 and dflash_hidden is not None:
-                        first_tok_id = int(first_tok_mx.item())
-                        tok_iter = self.accelerator.decode_loop(
-                            target_model=self.model,
-                            target_cache=prompt_cache,
-                            initial_hidden=dflash_hidden,
-                            first_token=first_tok_id,
-                            sample_fn=sample_mx,
-                            max_tokens=max_tokens,
-                            eos_token_ids=self._eos_token_ids,
-                            temperature=temperature,
-                            cancel_event=cancel_event,
-                        )
-                    elif use_mtp and mtp_hidden is not None:
-                        first_tok_id = int(first_tok_mx.item())
-                        tok_iter = self.accelerator.decode_loop(
-                            target_model=self.model,
-                            target_cache=prompt_cache,
-                            initial_hidden=mtp_hidden,
-                            first_token=first_tok_id,
-                            sample_fn=sample_mx,
-                            max_tokens=max_tokens,
-                            eos_token_ids=self._eos_token_ids,
-                            temperature=temperature,
-                            cancel_event=cancel_event,
-                        )
-                    elif use_eagle3 and eagle3_hidden is not None:
-                        first_tok_id = int(first_tok_mx.item())
-                        tok_iter = self.accelerator.decode_loop(
-                            target_model=self.model,
-                            target_cache=prompt_cache,
-                            initial_aux_hidden=eagle3_hidden,
-                            first_token=first_tok_id,
-                            sample_fn=sample_mx,
-                            max_tokens=max_tokens,
-                            eos_token_ids=self._eos_token_ids,
-                            temperature=temperature,
-                            cancel_event=cancel_event,
-                        )
-                    elif use_prompt_lookup:
-                        tok_iter = self.accelerator.decode_loop(
+                    if use_drafter and (not tap_ids or tapped_hidden is not None):
+                        tok_iter = SpeculativeEngine.run(
+                            self.accelerator,
                             target_model=self.model,
                             target_cache=prompt_cache,
                             prompt_tokens=tokens,
+                            initial_hidden=tapped_hidden,
                             first_token=first_tok_mx,
                             sample_fn=sample_mx,
                             max_tokens=max_tokens,
                             eos_token_ids=self._eos_token_ids,
                             temperature=temperature,
+                            top_p=top_p,
                             cancel_event=cancel_event,
                         )
                     else:
@@ -987,7 +929,39 @@ class MLXBackend(CacheBackend):
                     self.scheduler.persist_session(session_id, boundary_kind="turn_end")
 
             accel_status = self.accelerator_info()
-            avg_step = float(accel_status.get("avg_tokens_per_step") or 1.0)
+            turn_avg_step = float(accel_status.get("avg_tokens_per_step") or 1.0)
+            turn_tpc = float(accel_status.get("tokens_per_cycle") or turn_avg_step or 1.0)
+            turn_acc_rate = float(accel_status.get("accept_rate") or 0.0)
+            turn_cb = int(accel_status.get("circuit_breaks") or 0)
+            turn_stage_ms = accel_status.get("stage_ms")
+            if _st_obj is not None and _pre_st is not None:
+                d_steps = _st_obj.steps - _pre_st[0]
+                d_prop = _st_obj.draft_proposed - _pre_st[1]
+                d_acc = _st_obj.draft_accepted - _pre_st[2]
+                d_emit = _st_obj.tokens_emitted - _pre_st[3]
+                d_fb = _st_obj.fallback_steps - _pre_st[4]
+                d_cb = _st_obj.circuit_breaks - _pre_st[5]
+                d_dsec = _st_obj.draft_seconds - _pre_st[6]
+                d_vsec = _st_obj.verify_seconds - _pre_st[7]
+                d_rsec = _st_obj.rollback_seconds - _pre_st[8]
+                tot_s = d_steps + d_fb
+                turn_avg_step = (d_emit / tot_s) if tot_s > 0 else 1.0
+                turn_tpc = ((d_emit - d_fb) / d_steps) if d_steps > 0 else turn_avg_step
+                turn_acc_rate = (d_acc / d_prop) if d_prop > 0 else 0.0
+                turn_cb = max(0, d_cb)
+                if d_steps > 0:
+                    dm = (d_dsec / d_steps) * 1000.0
+                    vm = (d_vsec / d_steps) * 1000.0
+                    rm = (d_rsec / d_steps) * 1000.0
+                    turn_stage_ms = {
+                        "draft_ms": round(dm, 2),
+                        "verify_ms": round(vm, 2),
+                        "rollback_ms": round(rm, 2),
+                        "total_ms": round(dm + vm + rm, 2),
+                    }
+                else:
+                    turn_stage_ms = {"draft_ms": 0.0, "verify_ms": 0.0, "rollback_ms": 0.0, "total_ms": 0.0}
+
             metrics = GenerationMetrics(
                 session_id=session_id,
                 restore_source=res.source,
@@ -1004,7 +978,12 @@ class MLXBackend(CacheBackend):
                 bytes_read=res.bytes_read,
                 active_memory_bytes=self.active_memory_bytes(),
                 accelerator_mode=active_accel_mode,
-                avg_tokens_per_step=avg_step if avg_step > 0 else 1.0,
+                avg_tokens_per_step=round(turn_avg_step if turn_avg_step > 0 else 1.0, 2),
+                tokens_per_cycle=round(turn_tpc if turn_tpc > 0 else 1.0, 2),
+                accept_rate=round(turn_acc_rate, 3),
+                draft_precision=str(accel_status.get("draft_precision") or ""),
+                circuit_breaks=turn_cb,
+                stage_ms=turn_stage_ms if isinstance(turn_stage_ms, dict) else None,
             )
             yield "", metrics
 

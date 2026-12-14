@@ -24,6 +24,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from localkvflash.backends.accelerators.engine import detect_draft_precision
+
 
 @dataclass
 class AcceleratorRecommendation:
@@ -48,6 +50,8 @@ class AcceleratorMatchPlan:
     selected_kind: str  # "dflash2" | "dflash" | "mtp" | "eagle3" | "standard" | "prompt_lookup+async_eval" | "prompt_lookup"
     selected_draft_path: Optional[str] = None
     selected_draft_name: Optional[str] = None
+    selected_draft_precision: str = ""
+    precision_warning: str = ""
     available_local: list[dict[str, Any]] = field(default_factory=list)
     recommendations: list[dict[str, Any]] = field(default_factory=list)
     has_builtin_mtp: bool = False
@@ -55,6 +59,39 @@ class AcceleratorMatchPlan:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+class AccelProfileStore:
+    """Persistent empirical hardware benchmark cache (``~/.localkvflash/accel_profile.json``).
+
+    Stores real measured ``tok/s``, ``tokens_per_cycle``, ``accept_rate``, and
+    ``draft_precision`` winners per ``(target_model_path)`` so empirical results
+    from ``lkvf accel bench`` automatically override static heuristic rankings.
+    """
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path).expanduser() if path is not None else (Path.home() / ".localkvflash" / "accel_profile.json")
+
+    def load_all(self) -> dict[str, Any]:
+        if not self.path.is_file():
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def get(self, target_path: str | Path) -> dict[str, Any] | None:
+        key = str(Path(target_path).expanduser().resolve())
+        entry = self.load_all().get(key)
+        return entry if isinstance(entry, dict) else None
+
+    def save_winner(self, target_path: str | Path, record: dict[str, Any]) -> None:
+        key = str(Path(target_path).expanduser().resolve())
+        data = self.load_all()
+        data[key] = record
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -366,11 +403,16 @@ def _scan_special_drafts(extra_dirs: Optional[list[Path]] = None) -> list[dict[s
                 if parent.parent.name == "snapshots" and parent.parent.parent.name.startswith("models--"):
                     name = parent.parent.parent.name[len("models--") :].replace("--", "/")
                 dc = cfg.get("dflash_config") or {}
+                pinfo = detect_draft_precision(draft_path=parent, cfg=cfg)
                 found.append(
                     {
                         "name": name,
                         "path": key,
                         "kind": df_kind if is_df else "eagle3",
+                        "draft_precision": pinfo.precision,
+                        "draft_bits": pinfo.bits,
+                        "is_quantized": pinfo.is_quantized,
+                        "precision_warning": pinfo.warning,
                         "vocab_size": int(cfg.get("draft_vocab_size") or cfg.get("vocab_size") or 0),
                         "hidden_size": int(cfg.get("hidden_size") or 0),
                         "target_layer_ids": list(
@@ -442,7 +484,17 @@ def build_accelerator_plan(
     # 3. Built-in MTP check inside target model weights
     has_mtp = detect_builtin_mtp(target)
     if has_mtp:
-        available.append({"kind": "mtp", "name": f"{t_name} (built-in MTP)", "path": str(target)})
+        available.append(
+            {
+                "kind": "mtp",
+                "name": f"{t_name} (built-in MTP)",
+                "path": str(target),
+                "draft_precision": "native",
+                "draft_bits": 0,
+                "is_quantized": False,
+                "precision_warning": "",
+            }
+        )
 
     # 4. Local tiny same-family/same-vocab standard draft (STRICT Active-Param Ratio Guard!)
     # Prevents negative slowdown (e.g. never auto-pair 4B dense draft with 3B-active 30B MoE!).
@@ -472,11 +524,16 @@ def build_accelerator_plan(
             # Strict guard: draft must be <= 25% of target's ACTIVE parameters (e.g. 0.6B for 3B+ active)
             if 0 < c_active_b <= 0.25 * t_active_b and c_active_b < best_tiny_b:
                 best_tiny_b = c_active_b
+                cpinfo = detect_draft_precision(draft_path=cpath, cfg=ccfg)
                 best_tiny = {
                     "kind": "standard",
                     "name": cpath.name,
                     "path": str(cpath.resolve()),
                     "active_params_b": c_active_b,
+                    "draft_precision": cpinfo.precision,
+                    "draft_bits": cpinfo.bits,
+                    "is_quantized": cpinfo.is_quantized,
+                    "precision_warning": "",
                 }
         if best_tiny is not None:
             available.append(best_tiny)
@@ -487,20 +544,63 @@ def build_accelerator_plan(
             "kind": "prompt_lookup+async_eval",
             "name": "Adaptive N-gram Prompt Lookup + async_eval (0 GB)",
             "path": None,
+            "draft_precision": "zero_vram",
+            "draft_bits": 0,
+            "is_quantized": False,
+            "precision_warning": "",
         }
     )
 
-    # Rank by priority: dflash2 > dflash > mtp > eagle3 > standard > prompt_lookup+async_eval
-    priority = {
-        "dflash2": 0,
-        "dflash": 1,
-        "mtp": 2,
-        "eagle3": 3,
-        "standard": 4,
-        "prompt_lookup+async_eval": 5,
-    }
-    available.sort(key=lambda x: priority.get(str(x.get("kind")), 99))
+    # Precision-Aware Priority Ranking:
+    # Unquantized BF16/FP16 DFlash2 > Q8 DFlash2 > BF16/FP16 DFlash > Q8 DFlash >
+    # Native MTP > Unquantized/Q8 EAGLE-3 > Guarded Standard > Prompt Lookup + async_eval >>
+    # 4-bit (or lower) quantized external drafts (NEVER auto-selected over BF16 or Native MTP!).
+    def _candidate_rank(item: dict[str, Any]) -> tuple[int, int]:
+        kind = str(item.get("kind") or "")
+        bits = int(item.get("draft_bits") or 0)
+        is_low_bit_ext = kind in ("dflash2", "dflash", "eagle3") and 0 < bits <= 4
+        if is_low_bit_ext:
+            sub = {"dflash2": 0, "dflash": 1, "eagle3": 2}.get(kind, 9)
+            return (20 + sub, -bits)
+        is_q8 = kind in ("dflash2", "dflash", "eagle3") and bits == 8
+        base_map = {
+            ("dflash2", False): 0,
+            ("dflash2", True): 1,
+            ("dflash", False): 2,
+            ("dflash", True): 3,
+            ("mtp", False): 4,
+            ("eagle3", False): 5,
+            ("eagle3", True): 6,
+            ("standard", False): 7,
+            ("prompt_lookup+async_eval", False): 8,
+        }
+        return (base_map.get((kind, is_q8), 50), 0)
+
+    available.sort(key=_candidate_rank)
     chosen = available[0]
+    chosen_reason = f"Auto-selected {chosen['kind']}" + (
+        f" ({chosen['name']}, {chosen.get('draft_precision') or 'auto'})" if chosen.get("name") else ""
+    )
+
+    # Honor empirical hardware benchmark winner from AccelProfileStore if still present locally
+    profile_winner = AccelProfileStore().get(target)
+    if profile_winner:
+        w_kind = str(profile_winner.get("selected_kind") or "")
+        w_path = profile_winner.get("selected_draft_path")
+        for cand in available:
+            if cand.get("kind") == w_kind and (w_path is None or cand.get("path") == w_path):
+                chosen = cand
+                w_tps = profile_winner.get("mean_tps")
+                tps_str = f", {w_tps:.1f} tok/s measured" if isinstance(w_tps, (int, float)) else ""
+                chosen_reason = f"Empirical profile winner: {w_kind} ({cand.get('draft_precision', 'auto')}{tps_str})"
+                break
+
+    # Surface warning if any quantized <=4-bit external draft was demoted
+    demoted_warn = ""
+    for cand in available:
+        if cand is not chosen and cand.get("precision_warning"):
+            demoted_warn = str(cand["precision_warning"])
+            break
 
     # Recommendations (filter out repos already present locally)
     local_names_low = {str(d.get("name", "")).lower() for d in special_drafts}
@@ -516,9 +616,10 @@ def build_accelerator_plan(
         selected_kind=str(chosen["kind"]),
         selected_draft_path=chosen.get("path"),
         selected_draft_name=chosen.get("name"),
+        selected_draft_precision=str(chosen.get("draft_precision") or ""),
+        precision_warning=str(chosen.get("precision_warning") or demoted_warn),
         available_local=available,
         recommendations=recs,
         has_builtin_mtp=has_mtp,
-        reason=f"Auto-selected {chosen['kind']}"
-        + (f" ({chosen['name']})" if chosen.get("name") else ""),
+        reason=chosen_reason,
     )

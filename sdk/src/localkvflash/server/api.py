@@ -280,6 +280,10 @@ def create_app(
                 "decode_tps": round(m.decode_tps, 1),
                 "accelerator": m.accelerator_mode or rt.accelerator_info().get("mode", "none"),
                 "avg_tokens_per_step": round(m.avg_tokens_per_step, 2),
+                "tokens_per_cycle": round(m.tokens_per_cycle, 2),
+                "accept_rate": round(m.accept_rate, 3),
+                "draft_precision": m.draft_precision or rt.accelerator_info().get("draft_precision", ""),
+                "circuit_breaks": m.circuit_breaks,
             }
         )
 
@@ -403,6 +407,11 @@ def create_app(
                                 "decode_tps": round(metrics.decode_tps, 2),
                                 "accelerator": metrics.accelerator_mode or active_accel,
                                 "avg_tokens_per_step": round(metrics.avg_tokens_per_step, 2),
+                                "tokens_per_cycle": round(metrics.tokens_per_cycle, 2),
+                                "accept_rate": round(metrics.accept_rate, 3),
+                                "draft_precision": metrics.draft_precision or str(rt.accelerator_info().get("draft_precision", "")),
+                                "circuit_breaks": metrics.circuit_breaks,
+                                **({"stage_ms": metrics.stage_ms} if metrics.stage_ms else {}),
                             },
                         }
                         yield f"data: {json.dumps(final_payload, ensure_ascii=False)}\n\n"
@@ -457,13 +466,22 @@ def create_app(
                 "bytes_read": m.bytes_read,
                 "accelerator": accel_mode,
                 "avg_tokens_per_step": round(m.avg_tokens_per_step, 2),
+                "tokens_per_cycle": round(m.tokens_per_cycle, 2),
+                "accept_rate": round(m.accept_rate, 3),
+                "draft_precision": m.draft_precision or str(rt.accelerator_info().get("draft_precision", "")),
+                "circuit_breaks": m.circuit_breaks,
+                **({"stage_ms": m.stage_ms} if m.stage_ms else {}),
             },
         }
+        draft_prec = m.draft_precision or str(rt.accelerator_info().get("draft_precision", ""))
         return JSONResponse(
             content=body,
             headers={
                 "X-LKVF-Accelerator": accel_mode,
                 "X-LKVF-Accept-Len": f"{m.avg_tokens_per_step:.2f}",
+                "X-LKVF-Tokens-Per-Cycle": f"{m.tokens_per_cycle:.2f}",
+                "X-LKVF-Accept-Rate": f"{m.accept_rate:.3f}",
+                "X-LKVF-Draft-Precision": draft_prec or "none",
                 "X-LKVF-Restore-Source": m.restore_source,
                 "X-LKVF-Matched-Tokens": str(m.matched_tokens),
                 "X-LKVF-Decode-TPS": f"{m.decode_tps:.2f}",

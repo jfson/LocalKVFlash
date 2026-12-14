@@ -25,6 +25,11 @@ class GenerationMetrics:
     active_memory_bytes: int
     accelerator_mode: str = ""
     avg_tokens_per_step: float = 1.0
+    tokens_per_cycle: float = 1.0
+    accept_rate: float = 0.0
+    draft_precision: str = ""
+    circuit_breaks: int = 0
+    stage_ms: Optional[dict[str, float]] = None
 
 
 @dataclass(frozen=True)
