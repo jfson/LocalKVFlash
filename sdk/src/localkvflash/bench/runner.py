@@ -136,27 +136,27 @@ def run_benchmark(
         _, _ = backend.prefill_only("fid-1", fid_toks, persist=True)
         hot_entry = backend.scheduler._hot_pool["fid-1"]
 
-        def _greedy16(cache: list[Any]):
-            l = backend.model(mx.array(follow_toks)[None, :], cache=cache)
+        def _greedy16(model: Any, cache: list[Any]):
+            l = model(mx.array(follow_toks)[None, :], cache=cache)
             mx.eval(l)
             first_l = l[:, -1, :]
             t = int(mx.argmax(first_l, axis=-1).item())
             seq = [t]
             for _ in range(15):
-                o = backend.model(mx.array([[t]]), cache=cache)
+                o = model(mx.array([[t]]), cache=cache)
                 mx.eval(o)
                 t = int(mx.argmax(o[:, -1, :], axis=-1).item())
                 seq.append(t)
             return first_l, seq
 
-        l_ram, seq_ram = _greedy16(hot_entry.prompt_cache)
+        l_ram, seq_ram = _greedy16(backend.model, hot_entry.prompt_cache)
         backend.scheduler.evict_hot_session("fid-1", persist=False)
         mx.clear_cache()
 
         r_fid = backend.scheduler.restore_prefix(
             "fid-1", backend.model_fingerprint(), fid_toks + follow_toks, backend.make_empty_cache
         )
-        l_ssd, seq_ssd = _greedy16(r_fid.prompt_cache)
+        l_ssd, seq_ssd = _greedy16(backend.model, r_fid.prompt_cache)
         max_diff = float(mx.max(mx.abs(l_ram.astype(mx.float32) - l_ssd.astype(mx.float32))).item())
         greedy_exact = seq_ram == seq_ssd
         del r_fid

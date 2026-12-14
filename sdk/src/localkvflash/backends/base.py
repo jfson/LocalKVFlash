@@ -67,10 +67,11 @@ class CacheBackend(ABC):
     @abstractmethod
     def encode_messages(
         self,
-        messages: Sequence[dict[str, str]],
+        messages: Sequence[dict[str, Any]],
         add_generation_prompt: bool = True,
+        tools: Optional[Sequence[dict[str, Any]]] = None,
     ) -> list[int]:
-        """Apply chat template and tokenize messages."""
+        """Apply chat template (including optional OpenAI tools) and tokenize messages."""
 
     @abstractmethod
     def encode_text(self, text: str) -> list[int]:

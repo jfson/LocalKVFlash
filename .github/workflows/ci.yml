@@ -11,26 +11,42 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+            run-e2e: true
+          - os: ubuntu-latest
+            python-version: "3.12"
+            run-e2e: true
+          - os: ubuntu-latest
+            python-version: "3.11"
+            run-e2e: false
+          - os: windows-latest
+            python-version: "3.12"
+            run-e2e: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Install LocalKVFlash SDK + dev deps
         run: |
-          python -m pip install --upgrade pip build
+          python -m pip install --upgrade pip build twine ruff
           python -m pip install -e ".[dev]"
-      - name: Run unit tests (core, API, config, radix, slab, runtime, top10)
+      - name: Static lint check (ruff critical errors & unused imports)
+        run: |
+          ruff check --select E9,F63,F7,F82,F401 sdk/src sdk/tests
+      - name: Run unit tests (core, API, security, agent tools, config, radix, slab, runtime, top10)
         run: |
           pytest -v
-      - name: Verify Python sdist & wheel build
+      - name: Verify Python sdist & wheel build + twine metadata check
         run: |
           python -m build --outdir dist .
+          twine check dist/*
       - name: Verify CLI version, doctor, models, disks (--json)
         run: |
           lkvf version --json
@@ -69,8 +85,12 @@ jobs:
           node ./bin/lkvf.mjs version --json
           node ./bin/lkvf.mjs doctor --json
           npm pack --dry-run
+      - name: Type-check native macOS Swift app shell
+        if: runner.os == 'macOS'
+        run: |
+          swiftc -typecheck app/macos/LocalKVFlashApp.swift -framework AppKit -framework WebKit
       - name: Validate Linux installer script syntax
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.run-e2e
         run: bash -n app/linux/install_linux.sh
       - name: Validate Windows PowerShell launcher syntax
         if: runner.os == 'Windows'
@@ -81,9 +101,11 @@ jobs:
           if ($errors.Count -gt 0) { $errors | Format-Table; exit 1 }
           Write-Host "PowerShell launcher syntax OK!"
       - name: Install prebuilt llama-cpp-python (universal py3-none wheel for Windows/Linux/macOS E2E)
+        if: matrix.run-e2e
         run: |
           python -m pip install --only-binary llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu "llama-cpp-python>=0.3.38"
       - name: Run real GGUF inference + SSD KV offload/restore + 0 B exit E2E
+        if: matrix.run-e2e
         shell: python
         run: |
           import os, subprocess, sys, tempfile, urllib.request
@@ -93,7 +115,7 @@ jobs:
           model_path = tmp_dir / "stories15M-q4_0.gguf"
           url = "https://huggingface.co/ggml-org/tiny-llamas/resolve/main/stories15M-q4_0.gguf"
           print(f"Downloading tiny public GGUF test model -> {model_path} ...")
-          req = urllib.request.Request(url, headers={"User-Agent": "LocalKVFlash-CI/0.3.0"})
+          req = urllib.request.Request(url, headers={"User-Agent": "LocalKVFlash-CI/0.3.1"})
           with urllib.request.urlopen(req, timeout=60) as resp, open(model_path, "wb") as f:
               f.write(resp.read())
           print(f"Downloaded {model_path.stat().st_size:,} bytes")

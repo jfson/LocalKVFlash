@@ -1208,7 +1208,7 @@
           <svg><use href="#koi-mark"></use></svg>
         </span>
         <span>LocalKVFlash</span>
-        <span class="version-tag">v0.3.0</span>
+        <span class="version-tag">v0.3.1</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -1251,7 +1251,7 @@
         </p>
 
         <div class="hero-ctas">
-          <a class="btn-primary" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0" target="_blank" rel="noopener">
+          <a class="btn-primary" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1" target="_blank" rel="noopener">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span data-i18n="hero.ctaApp">Download Desktop App</span>
           </a>
@@ -1284,7 +1284,7 @@
         <div class="console-header">
           <div class="console-dots"><span></span><span></span><span></span></div>
           <span>LOCALKVFLASH · TELEMETRY</span>
-          <span>127.0.0.1:11435</span>
+          <span>127.0.0.1:8100</span>
         </div>
         <div class="console-body">
           <div class="hero-emblem-row">
@@ -1345,8 +1345,8 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
         </div>
         <div class="pillar-num">2.3×–5.0×</div>
-        <div class="pillar-title" data-i18n="p1.title">Effective Unified RAM Expansion</div>
-        <p class="pillar-sub" data-i18n="p1.sub">Turn 16 GB into 28–60 GB effective capacity and 32 GB into 68–84 GB — releasing 100% back to 0 B on exit.</p>
+        <div class="pillar-title" data-i18n="p1.title">Unified Working-Set Pool</div>
+        <p class="pillar-sub" data-i18n="p1.sub">Combine active RAM + NVMe KV pools (16 GB → 28–60 GB, 32 GB → 68–84 GB) and reclaim -11.92 GiB RAM via cold sparse-table offload — 0 B left on exit.</p>
       </div>
 
       <div class="pillar-cell">
@@ -1393,7 +1393,7 @@
       </div>
 
       <figure class="bench-overview-card">
-        <img src="benchmark-overview.png" alt="LocalKVFlash v0.3.0 Real-Machine Benchmark Telemetry vs LM Studio (MLX & GGUF)" loading="eager" />
+        <img src="benchmark-overview.png" alt="LocalKVFlash v0.3.1 Real-Machine Benchmark Telemetry vs LM Studio (MLX & GGUF)" loading="eager" />
         <figcaption class="bench-overview-cap">
           <span data-i18n="bench.chartCap">Real-machine comparison vs LM Studio (Apple M4 Pro 48 GB · simulated 16 / 24 / 32 / 48 GB caps · end-to-end HTTP API)</span>
           <strong>0.000000 DRIFT · 0 B EXIT</strong>
@@ -1693,7 +1693,7 @@
             <tr>
               <td class="mono"><strong>16 GB</strong></td>
               <td class="mono"><a href="https://huggingface.co/mlx-community/Qwen3-8B-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Qwen3-8B-4bit ↗</a></td>
-              <td class="mono"><a href="https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Qwen3-4B-4bit ↗</a> (~118 t/s)</td>
+              <td class="mono"><a href="https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">Qwen3-4B-4bit ↗</a> (~131 t/s)</td>
               <td class="mono">~2.5–5 GB</td>
               <td data-i18n="mod.r16">Fast daily chat &amp; coding while Chrome/IDE stay silky smooth</td>
             </tr>
@@ -1714,7 +1714,7 @@
             <tr>
               <td class="mono"><strong>48 GB</strong></td>
               <td class="mono"><a href="https://huggingface.co/mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit" target="_blank" rel="noopener" style="text-decoration:underline;">DeepSeek-R1-32B-4bit ↗</a></td>
-              <td class="mono">Qwen4-35B-5.2bit + DFlash2 (102 t/s)</td>
+              <td class="mono">Qwen4-35B-5.2bit + DFlash2 (up to 130.5 t/s)</td>
               <td class="mono">~18–26 GB</td>
               <td data-i18n="mod.r48">32B–35B flagship + 64K multi-agent pools with &gt;20 GB free RAM</td>
             </tr>
@@ -1735,47 +1735,47 @@
       <div class="section-head">
         <div>
           <div class="section-kicker" data-i18n="dl.kicker">05 / Releases &amp; Monorepo Modules</div>
-          <h2 class="section-title" data-i18n="dl.title">Download v0.3.0 or embed in 3 lines of code</h2>
+          <h2 class="section-title" data-i18n="dl.title">Download v0.3.1 or embed in 3 lines of code</h2>
         </div>
         <p class="section-note" data-i18n="dl.note">
-          Every release artifact is built and published on GitHub only after passing the full automated test suite (48 pytest + npm test).
+          Every release artifact is built and published on GitHub only after passing the full automated test suite (57 pytest + real GGUF E2E + npm test + ruff + swiftc).
         </p>
       </div>
 
       <div class="dl-grid">
-        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0" target="_blank" rel="noopener">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1" target="_blank" rel="noopener">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           </div>
           <div class="os">macOS Apple Silicon</div>
-          <div class="artifact">LocalKVFlash-0.3.0-macos-arm64.dmg</div>
+          <div class="artifact">LocalKVFlash-0.3.1-macos-arm64.dmg</div>
           <div class="cta"><span data-i18n="dl.get">Download .dmg</span> <span>↗</span></div>
         </a>
 
-        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0" target="_blank" rel="noopener">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1" target="_blank" rel="noopener">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/></svg>
           </div>
           <div class="os">Windows 10 / 11</div>
-          <div class="artifact">LocalKVFlash-0.3.0-windows.zip</div>
+          <div class="artifact">LocalKVFlash-0.3.1-windows.zip</div>
           <div class="cta"><span data-i18n="dl.getWin">Download .zip</span> <span>↗</span></div>
         </a>
 
-        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0" target="_blank" rel="noopener">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1" target="_blank" rel="noopener">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           </div>
           <div class="os">Linux x64 / arm64</div>
-          <div class="artifact">LocalKVFlash-0.3.0-linux.tar.gz</div>
+          <div class="artifact">LocalKVFlash-0.3.1-linux.tar.gz</div>
           <div class="cta"><span data-i18n="dl.getLinux">Download .tar.gz</span> <span>↗</span></div>
         </a>
 
-        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0" target="_blank" rel="noopener">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1" target="_blank" rel="noopener">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 9.4 7.55 4.24"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/></svg>
           </div>
           <div class="os">Python SDK &amp; npm CLI</div>
-          <div class="artifact">localkvflash-0.3.0 (.whl / .tgz)</div>
+          <div class="artifact">localkvflash-0.3.1 (.whl / .tgz)</div>
           <div class="cta"><span data-i18n="dl.getSdk">SDK Releases</span> <span>↗</span></div>
         </a>
       </div>
@@ -1921,10 +1921,10 @@
         "hero.agentPrompt": "Install and start LocalKVFlash via `npx localkvflash run -d`, verify `npx localkvflash status --json`, and configure our local OpenAI base URL to `http://127.0.0.1:8100/v1` (docs: https://github.com/jfson/LocalKVFlash).",
         "hero.copy": "Copy",
         "hero.copied": "Copied ✓",
-        "p1.title": "Effective Unified RAM Expansion",
-        "p1.sub": "Turn 16 GB into 28–60 GB effective capacity and 32 GB into 68–84 GB — releasing 100% back to 0 B on exit.",
+        "p1.title": "Unified Working-Set Pool",
+        "p1.sub": "Combine active RAM + NVMe KV pools (16 GB → 28–60 GB, 32 GB → 68–84 GB) plus -11.92 GiB physical RAM freed via cold sparse tables — 0 B on exit.",
         "p2.title": "Near-Commercial-API Speed on Mac",
-        "p2.sub": "+63% MLX 4B (131.8 tok/s) & 130.5 tok/s on 35B+DFlash2 (7.67 tok/cyc, 88.4 math, 79.0 2K code), plus 28.9×–313.7× instant KV restore.",
+        "p2.sub": "Peak 131.8 tok/s (MLX 4B code-edit) & 130.5 tok/s (35B+DFlash2, 7.67 tok/cyc, 88.4 math, 79.0 2K code), plus 28.9×–313.7× instant KV restore.",
         "p3.title": "Zero Weight Re-Quantization",
         "p3.sub": "Bit-exact native weights (max_logit_diff = 0). Unlocks Qwen4-35B-QAT-5.2bit on a 32 GB Mac by saving 11.92 GiB.",
         "p4.title": "Work Uninterrupted",
@@ -1933,7 +1933,7 @@
         "bench.title": "Measured across 16 GB to 48 GB+ laptops",
         "bench.chartCap": "Real-machine comparison vs LM Studio (Apple M4 Pro 48 GB · simulated 16 / 24 / 32 / 48 GB caps · end-to-end HTTP API)",
         "bench.nativeCap": "Physical GPU/LLM RAM Ceiling",
-        "bench.expandedCap": "LocalKVFlash Effective Unified Capacity",
+        "bench.expandedCap": "Unified Working-Set Capacity (Active RAM + NVMe KV Pool)",
         "bench.mModel": "TESTED MODEL",
         "bench.mSpeed": "PEAK DECODE SPEED",
         "bench.mRestore": "PROMPT RESTORE",
@@ -1941,7 +1941,7 @@
         "bench.mExitSub": "100% RAM & SSD reclaimed",
         "tbl.tier": "Machine RAM",
         "tbl.model": "Verified Model (MLX / GGUF)",
-        "tbl.ram": "Effective Capacity",
+        "tbl.ram": "Working-Set Pool (RAM+KV)",
         "tbl.decode": "Accelerated Decode",
         "tbl.restore": "Context Restore",
         "tbl.exit": "On Exit",
@@ -1983,8 +1983,8 @@
         "mod.r48": "32B–35B flagship + 64K multi-agent pools with >20 GB free RAM",
         "mod.r64": "Full 70B+ & 8-bit fidelity with massive multi-session SSD pools",
         "dl.kicker": "05 / Releases & Monorepo Modules",
-        "dl.title": "Download v0.3.0 or embed in 3 lines of code",
-        "dl.note": "Every release artifact is built and published on GitHub only after passing the full automated test suite (48 pytest + npm test).",
+        "dl.title": "Download v0.3.1 or embed in 3 lines of code",
+        "dl.note": "Every release artifact is built and published on GitHub only after passing the full automated test suite (57 pytest + real GGUF E2E + npm test + ruff + swiftc).",
         "dl.get": "Download .dmg",
         "dl.getWin": "Download .zip",
         "dl.getLinux": "Download .tar.gz",
@@ -2008,10 +2008,10 @@
         "hero.agentPrompt": "帮我用 `npx localkvflash run -d` 安装并启动 LocalKVFlash，用 `npx localkvflash status --json` 确认状态，然后把本地模型的 OpenAI 接口地址配置为 `http://127.0.0.1:8100/v1`（项目主页：https://github.com/jfson/LocalKVFlash）。",
         "hero.copy": "复制",
         "hero.copied": "已复制 ✓",
-        "p1.title": "统一内存等效扩容",
-        "p1.sub": "16 GB 笔记本等效扩展至 28–60 GB，32 GB 扩展至 68–84 GB，关闭软件即刻 100% 归还（0 B 残留）。",
+        "p1.title": "统一工作集容量池",
+        "p1.sub": "活跃内存 + NVMe 多会话 KV 池（16 GB → 28–60 GB，32 GB → 68–84 GB），冷表卸载实降 11.92 GiB 物理内存，退出 0 B 归还。",
         "p2.title": "Mac 跑出近商业 API 速度",
-        "p2.sub": "MLX 4B 131.8 tok/s（+63%）/ 35B+DFlash2 130.5 tok/s（7.67 tok/cyc，数学 88.4 / 2K代码 79.0）/ GGUF 110.8 tok/s，上下文 313.7× 秒级恢复。",
+        "p2.sub": "代码编辑峰值 131.8 tok/s（MLX 4B）与 130.5 tok/s（35B+DFlash2，数学 88.4 / 2K 长代码 79.0），长上下文 313.7× 秒级恢复。",
         "p3.title": "零二次压缩模型权重",
         "p3.sub": "比特级原样精度（max_logit_diff = 0.000000），32 GB Mac 立省 11.92 GiB 内存直接解锁 Qwen4-35B-QAT-5.2bit。",
         "p4.title": "跑大模型不影响日常工作",
@@ -2020,7 +2020,7 @@
         "bench.title": "覆盖 16 GB 至 48 GB+ 笔记本实测数据",
         "bench.chartCap": "真机实测对照 LM Studio（Apple M4 Pro 48 GB · 模拟 16 / 24 / 32 / 48 GB 上限 · 端到端 HTTP API）",
         "bench.nativeCap": "原生可用 GPU / 模型内存上限",
-        "bench.expandedCap": "LocalKVFlash 等效统一内存容量",
+        "bench.expandedCap": "统一工作集容量（活跃 RAM + NVMe KV 池）",
         "bench.mModel": "实测代表模型",
         "bench.mSpeed": "加速峰值速度",
         "bench.mRestore": "上下文恢复提速",
@@ -2028,7 +2028,7 @@
         "bench.mExitSub": "内存与 SSD 100% 归还系统",
         "tbl.tier": "电脑内存档位",
         "tbl.model": "实测模型（MLX / GGUF）",
-        "tbl.ram": "等效统一内存",
+        "tbl.ram": "工作集容量（RAM+KV池）",
         "tbl.decode": "投机加速生成速度",
         "tbl.restore": "长上下文恢复",
         "tbl.exit": "退出残留",
@@ -2070,8 +2070,8 @@
         "mod.r48": "32B–35B 旗舰 + 多 Agent 64K 并发，仍为日常工作留出 >20 GB 内存",
         "mod.r64": "畅跑 70B+ 旗舰或 8-bit 满血精度，搭配超大 SSD 多会话缓存池",
         "dl.kicker": "05 / Release 发行版与仓库模块",
-        "dl.title": "下载 v0.3.0 桌面端或 3 行代码嵌入 SDK",
-        "dl.note": "所有发行包均在 48 项 pytest 与 npm test 全量自动化验证通过后构建发布至 GitHub Releases。",
+        "dl.title": "下载 v0.3.1 桌面端或 3 行代码嵌入 SDK",
+        "dl.note": "所有发行包均在 57 项 pytest、真 GGUF 端到端、npm test、ruff 与 swiftc 全量自动化验证通过后构建发布至 GitHub Releases。",
         "dl.get": "下载 .dmg",
         "dl.getWin": "下载 .zip",
         "dl.getLinux": "下载 .tar.gz",

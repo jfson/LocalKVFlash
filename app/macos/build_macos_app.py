@@ -17,7 +17,7 @@ APP_DST = Path("/Applications/LocalKVFlash.app")
 VENV_PY = SDK_DIR / ".venv" / "bin" / "python"
 if not VENV_PY.exists():
     VENV_PY = ROOT / ".venv" / "bin" / "python"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 
 def run(cmd: list[str]) -> None:
@@ -80,8 +80,8 @@ def build_app() -> None:
         # 2. Generate AppIcon.icns
         build_icns(res_dir / "AppIcon.icns")
 
-        # 3. Write Info.plist
-        plist = {
+        # 3. Write Info.plist (omit machine-specific venv path on portable CI builds)
+        plist: dict[str, object] = {
             "CFBundleName": "LocalKVFlash",
             "CFBundleDisplayName": "LocalKVFlash",
             "CFBundleIdentifier": "com.localkvflash.app",
@@ -92,12 +92,13 @@ def build_app() -> None:
             "CFBundleIconFile": "AppIcon",
             "LSMinimumSystemVersion": "13.0",
             "NSHighResolutionCapable": True,
-            "LKVFPythonExecutable": str(VENV_PY),
             "NSAppTransportSecurity": {
                 "NSAllowsLocalNetworking": True,
                 "NSAllowsArbitraryLoads": True,
             },
         }
+        if os.environ.get("CI", "").lower() != "true" and VENV_PY.exists():
+            plist["LKVFPythonExecutable"] = str(VENV_PY)
         with open(contents / "Info.plist", "wb") as fh:
             plistlib.dump(plist, fh)
 

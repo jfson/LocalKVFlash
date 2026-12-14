@@ -3,7 +3,7 @@ class Localkvflash < Formula
 
   desc "SSD-Backed KV-Cache, State Checkpoint & Cold Table Engine for Personal Computers"
   homepage "https://jfson.github.io/LocalKVFlash/"
-  url "https://files.pythonhosted.org/packages/source/l/localkvflash/localkvflash-0.3.0.tar.gz"
+  url "https://files.pythonhosted.org/packages/source/l/localkvflash/localkvflash-0.3.1.tar.gz"
   sha256 "REPLACE_WITH_RELEASE_SHA256"
   license "MIT"
 

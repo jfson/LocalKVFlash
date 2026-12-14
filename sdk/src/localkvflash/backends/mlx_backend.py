@@ -29,10 +29,7 @@ from mlx_lm.utils import (
 
 from localkvflash.backends.accelerators import (
     AsyncPipelineAccelerator,
-    DFlash2Accelerator,
     Drafter,
-    Eagle3Accelerator,
-    NativeMTPAccelerator,
     PromptLookupAccelerator,
     SpeculativeEngine,
     StandardDraftAccelerator,
@@ -510,16 +507,34 @@ class MLXBackend(CacheBackend):
 
     def encode_messages(
         self,
-        messages: Sequence[dict[str, str]],
+        messages: Sequence[dict[str, Any]],
         add_generation_prompt: bool = True,
+        tools: Optional[Sequence[dict[str, Any]]] = None,
     ) -> list[int]:
         if self.tokenizer is None:
             raise RuntimeError("Model not loaded yet")
+        msg_list = [dict(m) for m in messages]
         if hasattr(self.tokenizer, "apply_chat_template") and getattr(
             self.tokenizer, "chat_template", None
         ):
+            if tools:
+                try:
+                    ids = self.tokenizer.apply_chat_template(
+                        msg_list,
+                        tools=list(tools),
+                        tokenize=True,
+                        add_generation_prompt=add_generation_prompt,
+                    )
+                    if isinstance(ids, str):
+                        return list(self.tokenizer.encode(ids))
+                    return [int(x) for x in ids]
+                except Exception:
+                    # Fallback for chat templates that do not accept `tools=` directly
+                    from localkvflash.server.tool_parser import inject_tools_fallback_prompt
+
+                    msg_list = inject_tools_fallback_prompt(msg_list, tools)
             ids = self.tokenizer.apply_chat_template(
-                list(messages),
+                msg_list,
                 tokenize=True,
                 add_generation_prompt=add_generation_prompt,
             )
@@ -527,7 +542,11 @@ class MLXBackend(CacheBackend):
                 return list(self.tokenizer.encode(ids))
             return [int(x) for x in ids]
         # Plain text fallback
-        parts = [f"{m.get('role', 'user')}: {m.get('content', '')}" for m in messages]
+        if tools:
+            from localkvflash.server.tool_parser import inject_tools_fallback_prompt
+
+            msg_list = inject_tools_fallback_prompt(msg_list, tools)
+        parts = [f"{m.get('role', 'user')}: {m.get('content', '')}" for m in msg_list]
         if add_generation_prompt:
             parts.append("assistant:")
         return self.encode_text("\n".join(parts))

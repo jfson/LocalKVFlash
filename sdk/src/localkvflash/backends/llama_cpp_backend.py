@@ -7,6 +7,7 @@ Provides tiered VRAM <-> RAM <-> NVMe SSD KV/State persistence for any GGUF mode
 
 from __future__ import annotations
 
+from datetime import datetime
 import importlib.metadata
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ from localkvflash.backends.base import CacheBackend, GenerationMetrics, Generati
 from localkvflash.config import LFConfig
 from localkvflash.core.fingerprint import compute_model_fingerprint
 from localkvflash.core.scheduler import TieredCacheScheduler
+from localkvflash.server.tool_parser import inject_tools_fallback_prompt
 
 
 class LlamaStateSnapshot:
@@ -80,6 +82,7 @@ class LlamaCppBackend(CacheBackend):
         self._fingerprint: str = ""
         self._model_size_bytes: int = 0
         self._active_session_id: Optional[str] = None
+        self._compiled_chat_template: Optional[tuple[str, Any]] = None
 
     def load(self, model_path: str) -> None:
         root = Path(model_path).expanduser().resolve()
@@ -167,21 +170,227 @@ class LlamaCppBackend(CacheBackend):
     def active_memory_bytes(self) -> int:
         return self._model_size_bytes + self.scheduler.current_hot_ram_bytes()
 
+    def _resolve_special_token_str(self, kind: str) -> str:
+        """Resolve BOS/EOS token string from llama.cpp runtime or GGUF metadata."""
+        if self.llm is None:
+            return ""
+        tok_id: Optional[int] = None
+        fn = getattr(self.llm, f"token_{kind}", None)
+        if callable(fn):
+            try:
+                val = int(fn())
+                if val >= 0:
+                    tok_id = val
+            except Exception:
+                tok_id = None
+        if tok_id is not None and hasattr(self.llm, "detokenize"):
+            try:
+                raw = self.llm.detokenize([tok_id], special=True)
+            except TypeError:
+                try:
+                    raw = self.llm.detokenize([tok_id])
+                except Exception:
+                    raw = b""
+            except Exception:
+                raw = b""
+            if isinstance(raw, (bytes, bytearray)):
+                text = raw.decode("utf-8", errors="ignore")
+            else:
+                text = str(raw or "")
+            if text:
+                return text
+        metadata = getattr(self.llm, "metadata", None)
+        if isinstance(metadata, dict):
+            tokens = metadata.get("tokenizer.ggml.tokens")
+            meta_id = metadata.get(f"tokenizer.ggml.{kind}_token_id")
+            if isinstance(tokens, (list, tuple)) and meta_id is not None:
+                try:
+                    idx = int(meta_id)
+                    if 0 <= idx < len(tokens):
+                        return str(tokens[idx])
+                except Exception:
+                    pass
+        return ""
+
+    def _render_native_chat_template(
+        self,
+        messages: Sequence[dict[str, Any]],
+        add_generation_prompt: bool,
+        tools: Optional[Sequence[dict[str, Any]]] = None,
+    ) -> Optional[str]:
+        """Render native GGUF ``tokenizer.chat_template`` with sandboxed Jinja2."""
+        metadata = getattr(self.llm, "metadata", None)
+        if not isinstance(metadata, dict):
+            return None
+        template_str = metadata.get("tokenizer.chat_template")
+        if not isinstance(template_str, str) or not template_str.strip():
+            return None
+        try:
+            from jinja2.sandbox import ImmutableSandboxedEnvironment
+        except ImportError:
+            return None
+
+        if self._compiled_chat_template and self._compiled_chat_template[0] == template_str:
+            tmpl = self._compiled_chat_template[1]
+        else:
+            try:
+                env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
+                env.globals["raise_exception"] = self._jinja_raise_exception
+                env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
+                tmpl = env.from_string(template_str)
+                self._compiled_chat_template = (template_str, tmpl)
+            except Exception:
+                return None
+
+        bos_str = self._resolve_special_token_str("bos")
+        eos_str = self._resolve_special_token_str("eos")
+        clean_msgs = [
+            {**dict(m), "content": "" if m.get("content") is None else m.get("content")}
+            for m in messages
+        ]
+
+        if tools:
+            if "tools" in template_str:
+                try:
+                    return str(
+                        tmpl.render(
+                            messages=clean_msgs,
+                            add_generation_prompt=add_generation_prompt,
+                            bos_token=bos_str,
+                            eos_token=eos_str,
+                            tools=list(tools),
+                        )
+                    )
+                except Exception:
+                    pass
+            # Template does not support `tools` (or raised on tool schema): inject fallback prompt
+            clean_msgs = inject_tools_fallback_prompt(clean_msgs, tools)
+
+        try:
+            return str(
+                tmpl.render(
+                    messages=clean_msgs,
+                    add_generation_prompt=add_generation_prompt,
+                    bos_token=bos_str,
+                    eos_token=eos_str,
+                )
+            )
+        except Exception:
+            return None
+
+    @staticmethod
+    def _jinja_raise_exception(message: str) -> None:
+        raise ValueError(message)
+
+    def _render_arch_fallback_template(
+        self,
+        messages: Sequence[dict[str, Any]],
+        add_generation_prompt: bool,
+        tools: Optional[Sequence[dict[str, Any]]] = None,
+    ) -> str:
+        """Architecture-aware chat template fallback when GGUF lacks ``tokenizer.chat_template``."""
+        eff_msgs = inject_tools_fallback_prompt(messages, tools) if tools else [dict(m) for m in messages]
+        metadata = getattr(self.llm, "metadata", None)
+        meta = metadata if isinstance(metadata, dict) else {}
+        arch = str(meta.get("general.architecture", "") or "").lower()
+        name = str(meta.get("general.name", "") or (self.model_path.name if self.model_path else "")).lower()
+
+        if "gemma" in arch or "gemma" in name:
+            parts: list[str] = []
+            for m in eff_msgs:
+                role = str(m.get("role", "user"))
+                if role == "assistant":
+                    role = "model"
+                parts.append(f"<start_of_turn>{role}\n{m.get('content') or ''}<end_of_turn>")
+            if add_generation_prompt:
+                parts.append("<start_of_turn>model\n")
+            return "\n".join(parts)
+
+        if "llama" in arch and (
+            "llama-3" in name or "llama3" in name or "3." in name or "3-" in name
+        ):
+            parts = ["<|begin_of_text|>"]
+            for m in eff_msgs:
+                role = str(m.get("role", "user"))
+                parts.append(
+                    f"<|start_header_id|>{role}<|end_header_id|>\n\n{m.get('content') or ''}<|eot_id|>"
+                )
+            if add_generation_prompt:
+                parts.append("<|start_header_id|>assistant<|end_header_id|>\n\n")
+            return "".join(parts)
+
+        if "mistral" in arch or "mistral" in name or "mixtral" in name:
+            sys_prefix = ""
+            parts = []
+            for m in eff_msgs:
+                role = str(m.get("role", "user"))
+                content = str(m.get("content") or "")
+                if role == "system":
+                    sys_prefix = f"{sys_prefix}\n\n{content}".strip()
+                elif role == "user":
+                    body = f"{sys_prefix}\n\n{content}".strip() if sys_prefix else content
+                    sys_prefix = ""
+                    parts.append(f"[INST] {body} [/INST]")
+                elif role == "assistant":
+                    parts.append(f" {content}</s>")
+                else:
+                    parts.append(f"[INST] [{role}] {content} [/INST]")
+            return "".join(parts)
+
+        if "deepseek" in arch or "deepseek" in name:
+            parts = ["<｜begin▁of▁sentence｜>"]
+            for m in eff_msgs:
+                role = str(m.get("role", "user"))
+                content = str(m.get("content") or "")
+                if role == "system":
+                    parts.append(f"{content}\n\n")
+                elif role == "user":
+                    parts.append(f"<｜User｜>{content}")
+                elif role == "assistant":
+                    parts.append(f"<｜Assistant｜>{content}<｜end▁of▁sentence｜>")
+                else:
+                    parts.append(f"<｜User｜>[{role}] {content}")
+            if add_generation_prompt:
+                parts.append("<｜Assistant｜>")
+            return "".join(parts)
+
+        # Default ChatML (Qwen / Yi / GLM / MiniMax / Hermes / generic)
+        parts = []
+        for m in eff_msgs:
+            parts.append(f"<|im_start|>{m.get('role', 'user')}\n{m.get('content') or ''}<|im_end|>")
+        if add_generation_prompt:
+            parts.append("<|im_start|>assistant\n")
+        return "\n".join(parts)
+
     def encode_messages(
         self,
-        messages: Sequence[dict[str, str]],
+        messages: Sequence[dict[str, Any]],
         add_generation_prompt: bool = True,
+        tools: Optional[Sequence[dict[str, Any]]] = None,
     ) -> list[int]:
         if self.llm is None:
             raise RuntimeError("GGUF model not loaded yet")
-        parts = []
-        for m in messages:
-            parts.append(f"<|im_start|>{m.get('role', 'user')}\n{m.get('content', '')}<|im_end|>")
-        if add_generation_prompt:
-            parts.append("<|im_start|>assistant\n")
-        text = "\n".join(parts)
+        text = self._render_native_chat_template(
+            messages, add_generation_prompt=add_generation_prompt, tools=tools
+        )
+        if text is None:
+            text = self._render_arch_fallback_template(
+                messages, add_generation_prompt=add_generation_prompt, tools=tools
+            )
+
+        bos_str = self._resolve_special_token_str("bos")
+        explicit_bos_prefixes = ("<|begin_of_text|>", "<bos>", "<s>", "<｜begin▁of▁sentence｜>")
+        has_bos = bool(
+            (bos_str and text.startswith(bos_str))
+            or any(text.startswith(p) for p in explicit_bos_prefixes)
+        )
+        # ChatML models (e.g., Qwen) typically do not prepend a separate BOS before <|im_start|>
+        add_bos = (not has_bos) and (not text.startswith("<|im_start|>"))
         try:
-            return [int(t) for t in self.llm.tokenize(text.encode("utf-8"), add_bos=False, special=True)]
+            return [
+                int(t)
+                for t in self.llm.tokenize(text.encode("utf-8"), add_bos=add_bos, special=True)
+            ]
         except TypeError:
             return self.encode_text(text)
 

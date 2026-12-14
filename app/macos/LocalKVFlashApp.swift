@@ -3,6 +3,8 @@ import Foundation
 import WebKit
 
 final class NativeBridge: NSObject, WKScriptMessageHandler {
+    var onRetryLaunch: (() -> Void)?
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "copyText", let str = message.body as? String {
             let pb = NSPasteboard.general
@@ -12,17 +14,31 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                   let url = URL(string: raw),
                   (url.scheme == "https" || url.scheme == "http") {
             NSWorkspace.shared.open(url)
+        } else if message.name == "retryLaunch" {
+            onRetryLaunch?()
         }
     }
+}
+
+private struct LaunchCommand {
+    let executable: String
+    let arguments: [String]
+    let label: String
 }
 
 final class LocalKVFlashAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
+    private let nativeBridge = NativeBridge()
     private var serverProcess: Process?
     private let port: Int = 8100
     private var baseURL: URL { URL(string: "http://127.0.0.1:\(port)/")! }
     private var healthURL: URL { URL(string: "http://127.0.0.1:\(port)/health")! }
+    private var logFileURL: URL {
+        let logDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".localkvflash")
+        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        return logDir.appendingPathComponent("desktop-app.log")
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenus()
@@ -35,6 +51,10 @@ final class LocalKVFlashAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        terminateManagedServer()
+    }
+
+    private func terminateManagedServer() {
         if let proc = serverProcess, proc.isRunning {
             proc.terminate()
             let deadline = Date().addingTimeInterval(3.0)
@@ -42,6 +62,7 @@ final class LocalKVFlashAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
                 Thread.sleep(forTimeInterval: 0.05)
             }
         }
+        serverProcess = nil
     }
 
     private func setupMenus() {
@@ -71,10 +92,15 @@ final class LocalKVFlashAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     }
 
     private func setupWindow() {
-        let bridge = NativeBridge()
+        nativeBridge.onRetryLaunch = { [weak self] in
+            self?.showSplash(status: "Retrying local engine startup...")
+            self?.ensureServerRunningAndLoad()
+        }
+
         let contentController = WKUserContentController()
-        contentController.add(bridge, name: "copyText")
-        contentController.add(bridge, name: "openExternal")
+        contentController.add(nativeBridge, name: "copyText")
+        contentController.add(nativeBridge, name: "openExternal")
+        contentController.add(nativeBridge, name: "retryLaunch")
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
 
@@ -96,6 +122,13 @@ final class LocalKVFlashAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         webView.autoresizingMask = [.width, .height]
         window.contentView = webView
 
+        showSplash(status: "Starting local engine...")
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func showSplash(status: String) {
+        let escaped = escapeHTML(status)
         let splash = """
         <!doctype html><html><body style="margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:-apple-system,sans-serif;background:#f5f5f7;color:#1d1d1f;">
         <svg width="74" height="74" viewBox="0 0 100 100" fill="none" stroke="#1d1d1f" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom:8px;">
@@ -114,33 +147,215 @@ final class LocalKVFlashAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
           <path d="M23 78 L12 79 M24 78 L17 87 M25 78 L25 90" stroke-width="1.8"/>
         </svg>
         <div style="font-size:20px;font-weight:600;letter-spacing:-0.02em;">LocalKVFlash</div>
-        <div style="margin-top:6px;font-size:13px;color:#6e6e73;">Starting local engine...</div>
+        <div id="status" style="margin-top:6px;font-size:13px;color:#6e6e73;">\(escaped)</div>
         </body></html>
         """
-        webView.loadHTMLString(splash, baseURL: nil)
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            self.webView.loadHTMLString(splash, baseURL: nil)
+        }
     }
 
-    private func resolvePythonExecutable() -> String {
-        let managed = NSHomeDirectory() + "/.localkvflash/venv/bin/python"
-        if FileManager.default.isExecutableFile(atPath: managed) {
-            return managed
+    private func showErrorPage(title: String, detail: String) {
+        let t = escapeHTML(title)
+        let d = escapeHTML(detail)
+        let lp = escapeHTML(logFileURL.path)
+        let html = """
+        <!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,sans-serif;background:#f5f5f7;color:#1d1d1f;">
+        <div style="max-width:540px;background:#fff;border:1px solid #e5e5ea;border-radius:16px;padding:28px 30px;box-shadow:0 8px 24px rgba(0,0,0,.06);">
+          <div style="font-size:18px;font-weight:600;margin-bottom:8px;">\(t)</div>
+          <div style="font-size:13px;line-height:1.55;color:#48484a;margin-bottom:16px;">\(d)</div>
+          <div style="font-size:12px;color:#6e6e73;margin-bottom:6px;">Install or repair runtime in Terminal:</div>
+          <pre style="margin:0 0 14px;padding:10px 12px;background:#1d1d1f;color:#f5f5f7;border-radius:10px;font-size:12px;overflow:auto;">pip install "localkvflash[mlx]"</pre>
+          <div style="font-size:11px;color:#8e8e93;margin-bottom:18px;word-break:break-all;">Log: \(lp)</div>
+          <div style="display:flex;gap:10px;">
+            <button onclick="window.webkit.messageHandlers.retryLaunch.postMessage('retry')" style="padding:8px 16px;border-radius:8px;border:none;background:#1d1d1f;color:#fff;font-size:13px;font-weight:500;cursor:pointer;">Retry</button>
+            <button onclick="window.webkit.messageHandlers.copyText.postMessage('pip install &quot;localkvflash[mlx]&quot;')" style="padding:8px 14px;border-radius:8px;border:1px solid #d1d1d6;background:#fff;color:#1d1d1f;font-size:13px;cursor:pointer;">Copy Install Command</button>
+          </div>
+        </div></body></html>
+        """
+        DispatchQueue.main.async {
+            self.webView.loadHTMLString(html, baseURL: nil)
         }
+    }
+
+    private func escapeHTML(_ text: String) -> String {
+        return text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private func runQuickProbe(executable: String, arguments: [String], timeout: TimeInterval = 3.0) -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: executable) else { return false }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return false
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            return false
+        }
+        return proc.terminationStatus == 0
+    }
+
+    private func canImportLocalKVFlash(pythonPath: String) -> Bool {
+        return runQuickProbe(executable: pythonPath, arguments: ["-c", "import localkvflash"])
+    }
+
+    private func standardRunArguments() -> [String] {
+        return ["run", "--async-load", "--draft-model", "auto", "--host", "127.0.0.1", "--port", "\(port)"]
+    }
+
+    private func resolveLaunchCommand() -> LaunchCommand? {
+        let runArgs = standardRunArguments()
+        let home = NSHomeDirectory()
+
+        // 1. Managed LocalKVFlash virtualenv Python (highest priority)
+        let managedPy = home + "/.localkvflash/venv/bin/python"
+        if canImportLocalKVFlash(pythonPath: managedPy) {
+            return LaunchCommand(
+                executable: managedPy,
+                arguments: ["-m", "localkvflash.cli"] + runArgs,
+                label: "managed venv python"
+            )
+        }
+
+        // 2. Build-time configured Python (local dev builds only; skipped if missing or broken)
         if let configured = Bundle.main.object(forInfoDictionaryKey: "LKVFPythonExecutable") as? String,
-           FileManager.default.isExecutableFile(atPath: configured) {
-            return configured
+           !configured.isEmpty,
+           canImportLocalKVFlash(pythonPath: configured) {
+            return LaunchCommand(
+                executable: configured,
+                arguments: ["-m", "localkvflash.cli"] + runArgs,
+                label: "configured python"
+            )
         }
-        let candidates = [
-            NSHomeDirectory() + "/.local/bin/lkvf",
+
+        // 3. Standalone CLI entrypoints (`lkvf run ...`, NEVER `-m localkvflash.cli`)
+        let cliCandidates = [
+            home + "/.localkvflash/venv/bin/lkvf",
+            home + "/.local/bin/lkvf",
+            "/opt/homebrew/bin/lkvf",
+            "/usr/local/bin/lkvf",
+        ]
+        for cli in cliCandidates where runQuickProbe(executable: cli, arguments: ["--version"]) {
+            return LaunchCommand(
+                executable: cli,
+                arguments: runArgs,
+                label: "standalone lkvf CLI"
+            )
+        }
+
+        // 4. System / Homebrew Python with localkvflash installed
+        let pyCandidates = [
             "/opt/homebrew/bin/python3",
             "/usr/local/bin/python3",
             "/usr/bin/python3",
         ]
-        for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
-            return c
+        for py in pyCandidates where canImportLocalKVFlash(pythonPath: py) {
+            return LaunchCommand(
+                executable: py,
+                arguments: ["-m", "localkvflash.cli"] + runArgs,
+                label: "system python3"
+            )
         }
-        return "/usr/bin/python3"
+
+        return nil
+    }
+
+    private func bootstrapManagedVenv() -> LaunchCommand? {
+        let home = NSHomeDirectory()
+        let venvDir = home + "/.localkvflash/venv"
+        let venvPy = venvDir + "/bin/python"
+
+        let uvCandidates = [
+            home + "/.local/bin/uv",
+            "/opt/homebrew/bin/uv",
+            "/usr/local/bin/uv",
+        ]
+        let uvBin = uvCandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        let sysPy = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+
+        showSplash(status: "First-time setup: installing LocalKVFlash runtime (PyPI)...")
+        appendLog("[LocalKVFlashApp] No installed localkvflash runtime found; bootstrapping \(venvDir)\n")
+
+        let createOk: Bool
+        if let uv = uvBin {
+            createOk = runLoggedCommand(executable: uv, arguments: ["venv", venvDir])
+        } else if let py = sysPy {
+            createOk = runLoggedCommand(executable: py, arguments: ["-m", "venv", venvDir])
+        } else {
+            appendLog("[LocalKVFlashApp] Neither uv nor python3 found on PATH.\n")
+            return nil
+        }
+        guard createOk else { return nil }
+
+        let installOk: Bool
+        if let uv = uvBin {
+            installOk = runLoggedCommand(
+                executable: uv,
+                arguments: ["pip", "install", "--python", venvPy, "localkvflash[mlx]"]
+            )
+        } else {
+            installOk = runLoggedCommand(
+                executable: venvPy,
+                arguments: ["-m", "pip", "install", "--upgrade", "localkvflash[mlx]"]
+            )
+        }
+        guard installOk, canImportLocalKVFlash(pythonPath: venvPy) else { return nil }
+
+        return LaunchCommand(
+            executable: venvPy,
+            arguments: ["-m", "localkvflash.cli"] + standardRunArguments(),
+            label: "bootstrapped venv python"
+        )
+    }
+
+    private func appendLog(_ message: String) {
+        let url = logFileURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        if let fh = try? FileHandle(forWritingTo: url), let data = message.data(using: .utf8) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            try? fh.close()
+        }
+    }
+
+    private func runLoggedCommand(executable: String, arguments: [String]) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        let url = logFileURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        if let fh = try? FileHandle(forWritingTo: url) {
+            fh.seekToEndOfFile()
+            proc.standardOutput = fh
+            proc.standardError = fh
+        }
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            appendLog("[LocalKVFlashApp] Failed to run \(executable): \(error)\n")
+            return false
+        }
     }
 
     private func checkHealthSync() -> Bool {
@@ -161,30 +376,68 @@ final class LocalKVFlashAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     private func ensureServerRunningAndLoad() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            if !self.checkHealthSync() {
-                self.spawnEngine()
-                for _ in 0..<60 {
-                    if self.checkHealthSync() { break }
-                    Thread.sleep(forTimeInterval: 0.2)
+            if self.checkHealthSync() {
+                DispatchQueue.main.async {
+                    self.webView.load(URLRequest(url: self.baseURL))
                 }
+                return
             }
-            DispatchQueue.main.async {
-                self.webView.load(URLRequest(url: self.baseURL))
+
+            let launchCmd = self.resolveLaunchCommand() ?? self.bootstrapManagedVenv()
+            guard let cmd = launchCmd else {
+                self.showErrorPage(
+                    title: "LocalKVFlash Runtime Not Found",
+                    detail: "Could not locate or automatically install the Python `localkvflash` runtime on this Mac. Install it once in Terminal, then click Retry."
+                )
+                return
+            }
+
+            self.showSplash(status: "Starting local engine (\(cmd.label))...")
+            guard self.spawnEngine(command: cmd) else {
+                self.showErrorPage(
+                    title: "Failed to Start Local Engine",
+                    detail: "Unable to launch `\(cmd.executable)`. Check the desktop app log below for details."
+                )
+                return
+            }
+
+            var healthy = false
+            for _ in 0..<75 {
+                if self.checkHealthSync() {
+                    healthy = true
+                    break
+                }
+                if let proc = self.serverProcess, !proc.isRunning {
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+
+            if healthy {
+                DispatchQueue.main.async {
+                    self.webView.load(URLRequest(url: self.baseURL))
+                }
+            } else {
+                self.showErrorPage(
+                    title: "Local Engine Did Not Become Ready",
+                    detail: "The background process exited or timed out before responding on http://127.0.0.1:\(self.port)/health. Inspect the log below and click Retry."
+                )
             }
         }
     }
 
-    private func spawnEngine() {
-        let python = resolvePythonExecutable()
+    private func spawnEngine(command: LaunchCommand) -> Bool {
+        terminateManagedServer()
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: python)
-        proc.arguments = ["-m", "localkvflash.cli", "run", "--async-load", "--draft-model", "auto", "--host", "127.0.0.1", "--port", "\(port)"]
+        proc.executableURL = URL(fileURLWithPath: command.executable)
+        proc.arguments = command.arguments
+        appendLog("[LocalKVFlashApp] Launching (\(command.label)): \(command.executable) \(command.arguments.joined(separator: " "))\n")
 
-        let logDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".localkvflash")
-        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
-        let logFile = logDir.appendingPathComponent("desktop-app.log")
-        FileManager.default.createFile(atPath: logFile.path, contents: nil)
-        if let fh = try? FileHandle(forWritingTo: logFile) {
+        let url = logFileURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        if let fh = try? FileHandle(forWritingTo: url) {
             fh.seekToEndOfFile()
             proc.standardOutput = fh
             proc.standardError = fh
@@ -192,13 +445,21 @@ final class LocalKVFlashAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         do {
             try proc.run()
             self.serverProcess = proc
+            return true
         } catch {
+            appendLog("[LocalKVFlashApp] Launch error: \(error)\n")
             NSLog("LocalKVFlash failed to launch engine: \(error)")
+            return false
         }
     }
 
     @objc private func reloadPage() {
-        webView.load(URLRequest(url: baseURL))
+        if checkHealthSync() {
+            webView.load(URLRequest(url: baseURL))
+        } else {
+            showSplash(status: "Reconnecting to local engine...")
+            ensureServerRunningAndLoad()
+        }
     }
 
     @objc private func openInBrowser() {

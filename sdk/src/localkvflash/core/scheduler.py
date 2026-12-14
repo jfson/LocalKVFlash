@@ -25,7 +25,7 @@ from localkvflash.core.hardware import (
     probe_disk,
     probe_hardware,
 )
-from localkvflash.core.radix_index import IndexedCheckpoint, PrefixMatch, RadixIndex
+from localkvflash.core.radix_index import PrefixMatch, RadixIndex
 from localkvflash.core.slab_store import RecordLocation, RecordType, SlabStore
 
 

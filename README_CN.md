@@ -9,14 +9,14 @@
 本地跑 AI，电脑不再卡顿。LocalKVFlash 借用电脑空闲固态硬盘（SSD）充当临时“扩容内存”，让 16GB / 24GB 笔记本也能流畅跑动原本装不下的大参数开源模型；跑模型的同时刷网页、办公、写代码照样丝滑，关掉软件瞬间自动清空，不占电脑一丁点空间。
 
 <p>
-  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.3.0-111111?style=flat-square" alt="Release v0.3.0"></a>
+  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.3.1-111111?style=flat-square" alt="Release v0.3.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20(MLX)%20%7C%20Windows%20%7C%20Linux-111111?style=flat-square" alt="Platforms">
   <img src="https://img.shields.io/badge/权重误差-0.000000-111111?style=flat-square" alt="0 权重压缩">
   <img src="https://img.shields.io/badge/退出残留-0%20B-111111?style=flat-square" alt="退出 0 残留">
 </p>
 
-[English](README.md) · **简体中文** · [官网](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [桌面端 (`app/`)](app/)
+[English](README.md) · **简体中文** · [官网](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [桌面端 (`app/`)](app/) · [安全说明](SECURITY.md) · [更新日志](CHANGELOG.md)
 
 <br/>
 <img src="assets/hf-chart-overview.png" alt="LocalKVFlash 16GB–48GB+ 真机实测 Benchmark 对比（MLX & GGUF vs LM Studio）" width="900" />
@@ -92,22 +92,27 @@ console.log(res.choices[0].message.content, res.lkvf);
 
 | 核心维度 | 真机实测数据 |
 | :--- | :--- |
-| **统一内存突破运存上限** | **16 GB → `28–60 GB`（`2.3×–5.0×`）** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · 退出残留 **`0 B`** |
+| **统一内存工作集容量** | **活跃 RAM + NVMe 多会话 KV 池**：**16 GB → `28–60 GB`** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · 退出残留 **`0 B`** |
+| **真实物理内存直降** | **`-11.92 GiB`** 冷表无损卸载（32 GB Mac 直接越级跑 `Qwen4-35B-QAT-5.2bit`：`33.90 → 21.98 GiB`，**`0.000000` 精度误差**） |
 | **跑大模型不影响日常工作** | **电脑不再卡顿爆内存** — 系统内存保持 `NORMAL` 轻松状态，刷网页 / 办公 / 多开软件照样丝滑，关闭瞬间自动清零 |
-| **比肩商业 API 速度** | **`131.8 tok/s`** MLX 4B（`+63%`，0 显存）· **`130.5 tok/s`** 35B+DFlash2（`7.67 tok/cyc`，数学 `88.4` / 2K 长代码 `79.0`）· **`110.8 tok/s`** GGUF · **`28.9×–313.7×`** 秒级恢复 |
-| **零二次压缩权重** | **`0.000000` 精度误差** — 32 GB Mac 直接越级跑 `Qwen4-35B-QAT-5.2bit`（`33.90 → 21.98 GiB`，**立省 `11.92 GiB`**） |
+| **比肩商业 API 速度（分场景透明）** | **`131.8 tok/s`** MLX 4B 代码编辑（`+63%`，0 显存）· **`130.5 tok/s`** 35B+DFlash2 代码编辑（`7.67 tok/cyc`，数学 **`88.4`** / 2K 长代码 **`79.0`** / 创意写作 **`40.4`** 零退化）· **`110.8 tok/s`** GGUF · **`28.9×–313.7×`** 秒级恢复 |
+| **Agent 完整协议与本地安全** | 完整支持 OpenAI `tools` / `tool_choice` / `stop` / `/v1/completions`（直连 Claude Code / Cursor / Codex）· 严格回环 CORS 与 `/lkvf/*` DNS 重绑定防护（[`SECURITY.md`](SECURITY.md)） |
+
+> **技术口径说明（严格区分真实省内存与多会话池容量）**：
+> - **真实物理内存直降**：针对含超大稀疏冷表（如逐层 Embedding / PLE）的模型直接按需从 `safetensors` 直读，例如 `Qwen4-35B-QAT-5.2bit` 实测物理内存从 `33.90 GiB` 降至 `21.98 GiB`（立省 **`11.92 GiB`**，误差 `0.000000`）。
+> - **统一工作集容量（RAM + NVMe KV 池）**：将非活跃长会话 KV、混合状态断点卸载至 4 KiB 直通 NVMe 池，供多 Agent / 多标签页秒级切换；**热稠密矩阵权重与当前活跃轮次仍常驻统一内存**，绝不逐 token 从 SSD 反复换入稠密权重，从而兼顾满血计算速度与日常办公流畅度。
 
 <details>
 <summary><b>展开 4 档位完整对照表（16 GB / 24 GB / 32 GB / 48 GB · MLX &amp; GGUF vs LM Studio）</b></summary>
 
-| 档位 | 模型 | LM Studio | **LocalKVFlash** | Agent 共享 | 8K 恢复 | 等效内存 | 退出 |
+| 档位 | 模型 | LM Studio | **LocalKVFlash** | Agent 共享 | 8K 恢复 | 工作集容量（RAM+KV池） | 退出 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :-: |
-| **16 GB** | `Qwen3-4B` (MLX) | `76–80.6 t/s` | **`131.8 t/s`** (`+63%`) | **`40.2×`** (`0.14s`) | **`51.1×`** (`0.31s`) | **`28–60 GB`** | `0 B` |
-| **16 GB** | `Qwen3-4B` (GGUF) | `~70.3 t/s` | **`110.8 t/s`** (`+58%`) | **`28.9×`** (`0.18s`) | **`36.4×`** (`0.40s`) | **`28–60 GB`** | `0 B` |
-| **24 GB** | `Gemma4-26B` (MLX) | `62.9 t/s` | **`70.0 t/s`** (`+11%`) | **`30.1×`** (`0.22s`) | **`73.8×`** (`0.24s`) | **`42–66 GB`** | `0 B` |
-| **24 GB** | `Qwen3-30B` (MLX) | `71–73.3 t/s` | **`81.6 t/s`** (`+11%`) | **`31.9×`** (`0.18s`) | **`33.0×`** (`0.51s`) | **`42–66 GB`** | `0 B` |
-| **32 GB** | `Qwen4-35B + DFlash2` | OOM | **`130.5 t/s`** 峰值 *(2K长代码 79.0)* | **`38.5×`** (`0.17s`) | **`40.2×`** (`0.44s`) | **`68–84 GB`** | `0 B` |
-| **48 GB** | `Qwen4-35B + DFlash2` | `40.6 t/s` | **`130.5 t/s`** 峰值 *(数学 88.4)* | **`313.7×`** (64K) | **`42.5×`** (`0.42s`) | **`96 GB`** | `0 B` |
+| **16 GB** | `Qwen3-4B` (MLX) | `76–80.6 t/s` | **`131.8 t/s`** (`+63%`) | **`40.2×`** (`0.14s`) | **`51.1×`** (`0.31s`) | **`28–60 GB`** (RAM+KV) | `0 B` |
+| **16 GB** | `Qwen3-4B` (GGUF) | `~70.3 t/s` | **`110.8 t/s`** (`+58%`) | **`28.9×`** (`0.18s`) | **`36.4×`** (`0.40s`) | **`28–60 GB`** (RAM+KV) | `0 B` |
+| **24 GB** | `Gemma4-26B` (MLX) | `62.9 t/s` | **`70.0 t/s`** (`+11%`) | **`30.1×`** (`0.22s`) | **`73.8×`** (`0.24s`) | **`42–66 GB`** (RAM+KV) | `0 B` |
+| **24 GB** | `Qwen3-30B` (MLX) | `71–73.3 t/s` | **`81.6 t/s`** (`+11%`) | **`31.9×`** (`0.18s`) | **`33.0×`** (`0.51s`) | **`42–66 GB`** (RAM+KV) | `0 B` |
+| **32 GB** | `Qwen4-35B + DFlash2` | OOM | **`130.5 t/s`** 峰值 *(2K长代码 79.0)* | **`38.5×`** (`0.17s`) | **`40.2×`** (`0.44s`) | **`68–84 GB`** (`-11.92 GiB` 实降) | `0 B` |
+| **48 GB** | `Qwen4-35B + DFlash2` | `40.6 t/s` | **`130.5 t/s`** 峰值 *(数学 88.4)* | **`313.7×`** (64K) | **`42.5×`** (`0.42s`) | **`96 GB`** (48 GB NVMe) | `0 B` |
 
 </details>
 
@@ -150,9 +155,9 @@ console.log(res.choices[0].message.content, res.lkvf);
 
 | 版本 | 平台 | 产物 | 安装方式 |
 | :--- | :--- | :--- | :--- |
-| **v0.3.0** | **macOS Apple Silicon** | [`LocalKVFlash-0.3.0-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0) | 拖入 `/Applications` |
-| **v0.3.0** | **Windows 10 / 11** | [`LocalKVFlash-0.3.0-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0) | 运行 `launch_localkvflash.ps1` |
-| **v0.3.0** | **Linux x64 / arm64** | [`LocalKVFlash-0.3.0-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0) | 运行 `./install_linux.sh` |
-| **v0.3.0** | **Python SDK & npm CLI** | [`localkvflash-0.3.0`（`.whl` / `.tgz`）](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.0) | `npx localkvflash` / `pip install` |
+| **v0.3.1** | **macOS Apple Silicon** | [`LocalKVFlash-0.3.1-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | 拖入 `/Applications` |
+| **v0.3.1** | **Windows 10 / 11** | [`LocalKVFlash-0.3.1-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | 运行 `launch_localkvflash.ps1` |
+| **v0.3.1** | **Linux x64 / arm64** | [`LocalKVFlash-0.3.1-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | 运行 `./install_linux.sh` |
+| **v0.3.1** | **Python SDK & npm CLI** | [`localkvflash-0.3.1`（`.whl` / `.tgz`）](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | `npx localkvflash` / `pip install` |
 
 MIT © [Jfson Sun](https://github.com/jfson)

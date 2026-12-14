@@ -106,6 +106,7 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8100
     api_key: str = ""
+    cors_origins: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -415,6 +416,8 @@ def set_config_key(cfg: LFConfig, dotted_key: str, raw_value: str) -> Any:
         val = int(raw_value)
     elif isinstance(current, float):
         val = float(raw_value)
+    elif isinstance(current, list):
+        val = [item.strip() for item in str(raw_value).split(",") if item.strip()]
     else:
         val = str(raw_value)
 

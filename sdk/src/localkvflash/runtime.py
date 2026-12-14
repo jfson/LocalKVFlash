@@ -22,7 +22,6 @@ from localkvflash.config import LFConfig
 from localkvflash.core.kernel import BasePlugin, FlashKernel
 from localkvflash.core.model_registry import (
     DEFAULT_REGISTRY_PATH,
-    find_matching_draft,
     import_model_path,
     scan_registered_models,
 )

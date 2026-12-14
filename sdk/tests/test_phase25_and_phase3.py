@@ -261,13 +261,13 @@ def test_auto_session_cors_and_ollama_api(tmp_path: Path, monkeypatch):
         assert r_root.status_code == 200
         assert "API Running" in r_root.text
 
-        # CORS preflight works
+        # CORS preflight echoes matched loopback origin (never insecure wildcard *)
         r_opt = client.options(
             "/v1/chat/completions",
             headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"},
         )
         assert r_opt.status_code == 200
-        assert r_opt.headers.get("access-control-allow-origin") == "*"
+        assert r_opt.headers.get("access-control-allow-origin") == "http://localhost:3000"
 
         # Ollama-compatible endpoints work out of the box
         assert client.get("/api/version").status_code == 200
