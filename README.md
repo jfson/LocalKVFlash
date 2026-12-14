@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.svg" alt="LocalKVFlash Logo" width="96" height="96" />
+<img src="https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/logo.svg" alt="LocalKVFlash Logo" width="96" height="96" />
 
 # LocalKVFlash
 
@@ -19,7 +19,7 @@ Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD 
 **English** · [简体中文](README_CN.md) · [Website](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [Desktop App (`app/`)](app/)
 
 <br/>
-<img src="assets/hf-chart-overview.png" alt="LocalKVFlash Real-Machine Benchmark Telemetry vs LM Studio (16GB–48GB+ MLX & GGUF)" width="900" />
+<img src="https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/hf-chart-overview.png" alt="LocalKVFlash Real-Machine Benchmark Telemetry vs LM Studio (16GB–48GB+ MLX & GGUF)" width="900" />
 
 </div>
 
@@ -87,7 +87,7 @@ console.log(res.choices[0].message.content, res.lkvf);
 ## Core Benchmarks (Apple M4 Pro 48GB · HTTP API)
 
 <p align="center">
-  <img src="assets/benchmarks-preview.png" alt="LocalKVFlash 16GB-48GB+ Unified Memory & Speed Benchmarks" width="840" />
+  <img src="https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/benchmarks-preview.png" alt="LocalKVFlash 16GB-48GB+ Unified Memory & Speed Benchmarks" width="840" />
 </p>
 
 | Pillar | Real-Machine Result |
