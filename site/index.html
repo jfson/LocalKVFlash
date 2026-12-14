@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>LocalKVFlash — Expand Unified RAM for Local LLMs · Up to 120 tok/s</title>
-  <meta name="description" content="Expand your laptop's unified RAM for local LLMs without re-quantizing weights. Deploy the latest open-source models on your Mac at up to 120 tok/s — approaching commercial API speeds." />
-  <meta property="og:title" content="LocalKVFlash — Unified RAM Expansion & 120 tok/s Local LLM Engine" />
+  <title>LocalKVFlash — Expand Unified RAM for Local LLMs · Up to 130+ tok/s</title>
+  <meta name="description" content="Expand your laptop's unified RAM for local LLMs without re-quantizing weights. Deploy the latest open-source models on your Mac at up to 130+ tok/s — approaching commercial API speeds." />
+  <meta property="og:title" content="LocalKVFlash — Unified RAM Expansion & 130+ tok/s Local LLM Engine" />
   <meta property="og:description" content="4 KiB NVMe SSD KV-cache paging, cold sparse-table offload, 6-tier lossless speculative accelerators, and 0 B exit residue. Inspired by MiniMax MFlashKV." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://jfson.github.io/LocalKVFlash/" />
@@ -1240,10 +1240,10 @@
           <span>↗</span>
         </a>
 
-        <h1 data-i18n="hero.h1">Up to 120 tok/s. Unified RAM beyond physical limits.</h1>
+        <h1 data-i18n="hero.h1">Up to 130+ tok/s. Unified RAM beyond physical limits.</h1>
 
         <p class="hero-speed-line" data-i18n-html="hero.speed">
-          Run local LLMs on your Mac/PC at up to <strong>120 tok/s</strong> (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.
+          Run local LLMs on your Mac/PC at up to <strong>130+ tok/s</strong> (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.
         </p>
 
         <p class="hero-desc" data-i18n="hero.desc">
@@ -1323,7 +1323,7 @@
           <div class="console-stats-grid">
             <div class="mini-stat">
               <div class="k">PEAK DECODE</div>
-              <div class="v">118.4 t/s</div>
+              <div class="v">131.8 t/s</div>
             </div>
             <div class="mini-stat">
               <div class="k">WEIGHT DRIFT</div>
@@ -1353,9 +1353,9 @@
         <div class="pillar-icon">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
         </div>
-        <div class="pillar-num">118.4 tok/s</div>
+        <div class="pillar-num">131.8 tok/s</div>
         <div class="pillar-title" data-i18n="p2.title">Near-Commercial-API Speed on Mac</div>
-        <p class="pillar-sub" data-i18n="p2.sub">+47% MLX &amp; +58% GGUF code-edit decode (102.3 tok/s on 35B+DFlash2), plus 28.9×–313.7× instant KV restore.</p>
+        <p class="pillar-sub" data-i18n="p2.sub">+63% MLX 4B (131.8 tok/s) &amp; 130.5 tok/s on 35B+DFlash2 (7.67 tok/cyc, 88.4 math, 79.0 2K code), plus 28.9×–313.7× instant KV restore.</p>
       </div>
 
       <div class="pillar-cell">
@@ -1435,7 +1435,7 @@
           </div>
           <div class="tier-metric-box">
             <div class="label" data-i18n="bench.mSpeed">PEAK DECODE SPEED</div>
-            <div id="m-speed" class="val">118.4 tok/s</div>
+            <div id="m-speed" class="val">131.8 tok/s</div>
             <div id="m-speed-sub" class="hint">+47% MLX · 110.8 tok/s GGUF (+58%)</div>
           </div>
           <div class="tier-metric-box">
@@ -1468,7 +1468,7 @@
               <td class="mono">16 GB</td>
               <td class="mono">Qwen3-4B (MLX 4-bit &amp; GGUF Q4)</td>
               <td class="mono"><strong>28–60 GB</strong> (2.3×–5.0×)</td>
-              <td class="mono"><strong>118.4 tok/s</strong> MLX · <strong>110.8</strong> GGUF</td>
+              <td class="mono"><strong>131.8 tok/s</strong> MLX · <strong>110.8</strong> GGUF</td>
               <td class="mono">28.9×–73.8×</td>
               <td class="mono">0 B</td>
             </tr>
@@ -1484,7 +1484,7 @@
               <td class="mono">32 GB</td>
               <td class="mono">Qwen4-35B-A3B-QAT-5.2bit</td>
               <td class="mono"><strong>68–84 GB</strong> (-11.92 GiB RAM)</td>
-              <td class="mono"><strong>102.3 tok/s</strong> (+DFlash2)</td>
+              <td class="mono"><strong>130.5 tok/s</strong> (+DFlash2)</td>
               <td class="mono">33×–313.7×</td>
               <td class="mono">0 B</td>
             </tr>
@@ -1492,7 +1492,7 @@
               <td class="mono">48 GB</td>
               <td class="mono">Full-Stack 64K Multi-Agent Pool</td>
               <td class="mono"><strong>96 GB</strong> (48 GB NVMe Slab)</td>
-              <td class="mono"><strong>102.3–118.4 tok/s</strong></td>
+              <td class="mono"><strong>130.5–131.8 tok/s</strong></td>
               <td class="mono">313.7× (64K in 0.63 s)</td>
               <td class="mono">0 B</td>
             </tr>
@@ -1598,7 +1598,7 @@
           </div>
           <h3>DFlash 2 &amp; DFlash v1</h3>
           <p data-i18n="ac1.desc">Parallel 8–16 token block-diffusion drafting with universal layer tapping and recursive VLM unwrapping (Qwen, Gemma 4, Llama).</p>
-          <div class="card-meta"><span>z-lab/dflash</span><span>UP TO 102.3 t/s (35B)</span></div>
+          <div class="card-meta"><span>z-lab/dflash</span><span>UP TO 130.5 t/s (35B)</span></div>
         </a>
 
         <a class="card" href="https://github.com/deepseek-ai/DeepSeek-V3" target="_blank" rel="noopener">
@@ -1637,7 +1637,7 @@
             <span>↗</span>
           </div>
           <h3>Adaptive N-gram Lookup</h3>
-          <p data-i18n="ac5.desc">Zero-VRAM 4..5-gram prompt lookup on both MLX and llama.cpp GGUF — delivering 118.4 tok/s MLX (+47%) and 110.8 tok/s GGUF (+58%) on code edits.</p>
+          <p data-i18n="ac5.desc">Zero-VRAM 4..5-gram prompt lookup on both MLX and llama.cpp GGUF — delivering 131.8 tok/s MLX (+63%) and 110.8 tok/s GGUF (+58%) on code edits.</p>
           <div class="card-meta"><span>MLX + GGUF · 0 GB RAM</span><span>100% GREEDY EXACT</span></div>
         </a>
 
@@ -1838,7 +1838,7 @@
         model: "Qwen3-4B (MLX / GGUF)",
         modelSubEn: "100% lossless greedy match",
         modelSubZh: "100% 无损贪心一致",
-        speed: "118.4 tok/s",
+        speed: "131.8 tok/s",
         speedSubEn: "+47% MLX · 110.8 tok/s GGUF (+58%)",
         speedSubZh: "MLX +47% · GGUF 110.8 tok/s (+58%)",
         restore: "28.9× – 73.8×",
@@ -1871,12 +1871,12 @@
         nativeZh: "24.0 GB 可用（32 GB Mac）",
         expandedEn: "68 – 84 GB (2.8×–3.5×)",
         expandedZh: "68 – 84 GB（2.8×–3.5× 扩容）",
-        summaryEn: "Unlocks Qwen4-35B-A3B-QAT-5.2bit natively (33.90 GiB → 21.98 GiB, saving 11.92 GiB) with 0.000000 weight drift and DFlash2 up to 102.3 tok/s.",
-        summaryZh: "直接越级解锁 Qwen4-35B-QAT-5.2bit（33.90 GiB → 21.98 GiB，立省 11.92 GiB），0 精度损耗，叠加 DFlash2 峰值 102.3 tok/s。",
+        summaryEn: "Unlocks Qwen4-35B-A3B-QAT-5.2bit natively (33.90 GiB → 21.98 GiB, saving 11.92 GiB) with 0.000000 weight drift and DFlash2 up to 130.5 tok/s (88.4 math / 79.0 2K code).",
+        summaryZh: "直接越级解锁 Qwen4-35B-QAT-5.2bit（33.90 GiB → 21.98 GiB，立省 11.92 GiB），0 精度损耗，叠加 DFlash2 峰值 130.5 tok/s（数学 88.4 / 2K 长代码 79.0）。",
         model: "Qwen4-35B-QAT-5.2bit",
         modelSubEn: "Zero weight re-quantization (0.000000)",
         modelSubZh: "零二次压缩权重（0.000000 误差）",
-        speed: "102.3 tok/s",
+        speed: "130.5 tok/s",
         speedSubEn: "Peak with DFlash2 block diffusion",
         speedSubZh: "叠加 DFlash2 块扩散投机峰值",
         restore: "33× – 313.7×",
@@ -1895,7 +1895,7 @@
         model: "Full Multi-Agent Stack",
         modelSubEn: "35B + DFlash2 + 64K Radix Pool",
         modelSubZh: "35B + DFlash2 + 64K 前缀池",
-        speed: "102.3–118.4 tok/s",
+        speed: "130.5–131.8 tok/s",
         speedSubEn: "Near commercial API latency",
         speedSubZh: "接近商业 API 极速体验",
         restore: "313.7×",
@@ -1912,8 +1912,8 @@
         "nav.models": "Models",
         "nav.dl": "Downloads",
         "hero.eyebrow": "Inspired by MiniMax MFlashKV · MIT Open Source",
-        "hero.h1": "Up to 120 tok/s. Unified RAM beyond physical limits.",
-        "hero.speed": "Run local LLMs on your Mac/PC at up to <strong>120 tok/s</strong> (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.",
+        "hero.h1": "Up to 130+ tok/s. Unified RAM beyond physical limits.",
+        "hero.speed": "Run local LLMs on your Mac/PC at up to <strong>130+ tok/s</strong> (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.",
         "hero.desc": "Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD space as instant memory headroom so 16GB/24GB laptops smoothly run big open-source models while your browser, editor, and daily apps stay fast — and frees 100% of that space the moment you close it.",
         "hero.ctaApp": "Download Desktop App",
         "hero.ctaSdk": "SDK & CLI on GitHub ↗",
@@ -1924,7 +1924,7 @@
         "p1.title": "Effective Unified RAM Expansion",
         "p1.sub": "Turn 16 GB into 28–60 GB effective capacity and 32 GB into 68–84 GB — releasing 100% back to 0 B on exit.",
         "p2.title": "Near-Commercial-API Speed on Mac",
-        "p2.sub": "+47% MLX & +58% GGUF code-edit decode (102.3 tok/s on 35B+DFlash2), plus 28.9×–313.7× instant KV restore.",
+        "p2.sub": "+63% MLX 4B (131.8 tok/s) & 130.5 tok/s on 35B+DFlash2 (7.67 tok/cyc, 88.4 math, 79.0 2K code), plus 28.9×–313.7× instant KV restore.",
         "p3.title": "Zero Weight Re-Quantization",
         "p3.sub": "Bit-exact native weights (max_logit_diff = 0). Unlocks Qwen4-35B-QAT-5.2bit on a 32 GB Mac by saving 11.92 GiB.",
         "p4.title": "Work Uninterrupted",
@@ -1965,7 +1965,7 @@
         "ac2.desc": "Auto-detects built-in Multi-Token Prediction heads inside DeepSeek-V3/R1, GLM-4.5/5, Qwen3-Next, and MiMo with zero extra downloads.",
         "ac3.desc": "Multi-layer hidden-feature fusion with compact d2t vocabulary mapping across Llama, Qwen, DeepSeek, and GLM families.",
         "ac4.desc": "Pairs compact same-family draft models with an Active-Parameter Ratio Guard (draft ≤ 25% target active params) to prevent MoE slowdowns.",
-        "ac5.desc": "Zero-VRAM 4..5-gram prompt lookup on both MLX and llama.cpp GGUF — delivering 118.4 tok/s MLX (+47%) and 110.8 tok/s GGUF (+58%) on code edits.",
+        "ac5.desc": "Zero-VRAM 4..5-gram prompt lookup on both MLX and llama.cpp GGUF — delivering 131.8 tok/s MLX (+63%) and 110.8 tok/s GGUF (+58%) on code edits.",
         "ac6.desc": "mx.async_eval Metal overlap plus an adaptive cooldown circuit breaker that guarantees non-repetitive chat never regresses.",
         "mod.kicker": "04 / First-Time Model Guide",
         "mod.title": "No models yet? Pick one by your Mac RAM",
@@ -1999,8 +1999,8 @@
         "nav.models": "模型推荐",
         "nav.dl": "版本下载",
         "hero.eyebrow": "灵感源自 MiniMax MFlashKV · MIT 开源协议",
-        "hero.h1": "本地部署可达 120 tok/s，统一内存突破运存上限。",
-        "hero.speed": "为你的 Mac/PC 部署本地模型提速可达 <strong>120 tok/s</strong>（比肩商业 API），让可用统一内存突破物理运存上限！",
+        "hero.h1": "本地部署可达 130+ tok/s，统一内存突破运存上限。",
+        "hero.speed": "为你的 Mac/PC 部署本地模型提速可达 <strong>130+ tok/s</strong>（比肩商业 API），让可用统一内存突破物理运存上限！",
         "hero.desc": "本地跑 AI，电脑不再卡顿。LocalKVFlash 借用空闲固态硬盘（SSD）充当临时「扩容内存」，让 16GB / 24GB 笔记本也能流畅跑动原本装不下的大参数开源模型；同时刷网页、办公、写代码照样丝滑，关掉软件瞬间自动清空，不占一丁点空间。",
         "hero.ctaApp": "下载桌面客户端",
         "hero.ctaSdk": "前往 GitHub SDK ↗",
@@ -2011,7 +2011,7 @@
         "p1.title": "统一内存等效扩容",
         "p1.sub": "16 GB 笔记本等效扩展至 28–60 GB，32 GB 扩展至 68–84 GB，关闭软件即刻 100% 归还（0 B 残留）。",
         "p2.title": "Mac 跑出近商业 API 速度",
-        "p2.sub": "代码编辑生成 118.4 tok/s（MLX +47%）/ 110.8 tok/s（GGUF +58%）/ 35B+DFlash2 102.3 tok/s，上下文 313.7× 秒级恢复。",
+        "p2.sub": "MLX 4B 131.8 tok/s（+63%）/ 35B+DFlash2 130.5 tok/s（7.67 tok/cyc，数学 88.4 / 2K代码 79.0）/ GGUF 110.8 tok/s，上下文 313.7× 秒级恢复。",
         "p3.title": "零二次压缩模型权重",
         "p3.sub": "比特级原样精度（max_logit_diff = 0.000000），32 GB Mac 立省 11.92 GiB 内存直接解锁 Qwen4-35B-QAT-5.2bit。",
         "p4.title": "跑大模型不影响日常工作",
@@ -2052,7 +2052,7 @@
         "ac2.desc": "自动探测 DeepSeek-V3/R1、GLM-4.5/5、Qwen3-Next、MiMo 内置多 Token 预测头，无需额外下载草稿模型。",
         "ac3.desc": "多层隐藏特征融合与紧凑 d2t 词表映射，跨家族加速主流开源大模型。",
         "ac4.desc": "同家族小草稿模型自动配对，内置激活参数比护栏（草稿 ≤ 主模型激活参数 25%）杜绝 MoE 减速。",
-        "ac5.desc": "0 额外显存的自适应 4..5-gram 提示词查表，全面覆盖 MLX（118.4 tok/s，+47%）与 GGUF（110.8 tok/s，+58%）。",
+        "ac5.desc": "0 额外显存的自适应 4..5-gram 提示词查表，全面覆盖 MLX（131.8 tok/s，+63%）与 GGUF（110.8 tok/s，+58%）。",
         "ac6.desc": "Metal 异步流水线（mx.async_eval）叠加自适应冷却熔断器，确保非重复闲聊零回退。",
         "mod.kicker": "04 / 新手选模型指南",
         "mod.title": "还没有模型？按你的 Mac 内存挑一个免费开源模型",

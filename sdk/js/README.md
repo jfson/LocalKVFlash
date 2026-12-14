@@ -1,6 +1,6 @@
 # localkvflash
 
-**Run local LLMs on your Mac/PC at up to `120 tok/s` (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.**
+**Run local LLMs on your Mac/PC at up to `130+ tok/s` (rivaling commercial APIs) — expanding unified memory far beyond physical RAM.**
 
 Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD space as instant memory headroom so 16GB/24GB laptops smoothly run big open-source models while your browser, editor, and daily apps stay fast — and frees 100% of that space the moment you close it.
 
@@ -28,7 +28,7 @@ LocalKVFlash does not bundle model weights. Download any open-source MLX (Mac) o
 | :--- | :--- |
 | **Unified Memory Expansion** | **16 GB → `28–60 GB` (`2.3×–5.0×`)** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · Exit residue **`0 B`** |
 | **Zero Impact on Daily Work** | **Run local AI without lag** — keeps system RAM in `NORMAL` state so your browser, editor & daily apps stay smooth (0 B left on close) |
-| **Near-API Speed** | **`118.4 tok/s`** MLX (`+47%`, 0 VRAM) · **`110.8 tok/s`** GGUF (`+58%`) · **`102.3 tok/s`** 35B+DFlash2 · **`28.9×–313.7×`** restore |
+| **Near-API Speed** | **`131.8 tok/s`** MLX 4B (`+63%`, 0 VRAM) · **`130.5 tok/s`** 35B+DFlash2 (`88.4` math / `79.0` 2K code) · **`110.8 tok/s`** GGUF · **`28.9×–313.7×`** restore |
 | **Zero Weight Compression** | **`0.000000` logit drift** — 32 GB Mac unlocks `Qwen4-35B-QAT-5.2bit` (`-11.92 GiB` RAM saved) |
 
 ## 1-Click: Copy One Sentence to Your AI Agent

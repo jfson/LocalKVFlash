@@ -4,7 +4,7 @@
 
 # LocalKVFlash
 
-**为你的 Mac/PC 部署本地模型提速可达 `120 tok/s`（比肩商业 API），让可用统一内存突破物理运存上限！**
+**为你的 Mac/PC 部署本地模型提速可达 `130+ tok/s`（比肩商业 API），让可用统一内存突破物理运存上限！**
 
 本地跑 AI，电脑不再卡顿。LocalKVFlash 借用电脑空闲固态硬盘（SSD）充当临时“扩容内存”，让 16GB / 24GB 笔记本也能流畅跑动原本装不下的大参数开源模型；跑模型的同时刷网页、办公、写代码照样丝滑，关掉软件瞬间自动清空，不占电脑一丁点空间。
 
@@ -78,10 +78,10 @@ console.log(res.choices[0].message.content, res.lkvf);
 
 | Mac 内存 | 首推开源模型（MLX） | 备选 / 代码专精 | 体积约 | 体验定位 |
 | :--- | :--- | :--- | :---: | :--- |
-| **16 GB** | [`Qwen3-8B-4bit`](https://huggingface.co/mlx-community/Qwen3-8B-4bit) | [`Qwen3-4B-Instruct-2507-4bit`](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit) *(~118 tok/s)* | ~2.5–5 GB | 日常问答与代码极速流畅，同时刷网页、写代码零卡顿 |
+| **16 GB** | [`Qwen3-8B-4bit`](https://huggingface.co/mlx-community/Qwen3-8B-4bit) | [`Qwen3-4B-Instruct-2507-4bit`](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit) *(~131 tok/s)* | ~2.5–5 GB | 日常问答与代码极速流畅，同时刷网页、写代码零卡顿 |
 | **24 GB** | [`Qwen3-30B-A3B-4bit`](https://huggingface.co/mlx-community/Qwen3-30B-A3B-4bit) *(MoE · 81 tok/s)* | [`gemma-4-26B-A4B-it-4bit`](https://huggingface.co/mlx-community/gemma-4-26B-A4B-it-4bit) *(多模态)* | ~14–17 GB | 24G 甜点神选：30B 级大参数 + MoE 高速，长上下文交给 SSD |
 | **32 GB** | [`Qwen3-Coder-30B-A3B-Instruct-4bit`](https://huggingface.co/mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit) | [`Qwen3-32B-4bit`](https://huggingface.co/mlx-community/Qwen3-32B-4bit) / `Qwen4-35B-QAT` | ~17–22 GB | 借助冷表 SSD 卸载越级跑 30B–35B 旗舰代码与推理模型 |
-| **48 GB** | [`DeepSeek-R1-Distill-Qwen-32B-4bit`](https://huggingface.co/mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit) | `Qwen4-35B-5.2bit + DFlash2` *(102 tok/s)* | ~18–26 GB | 32B–35B 旗舰 + 多 Agent 64K 并发，仍留 >20 GB 空闲给工作 |
+| **48 GB** | [`DeepSeek-R1-Distill-Qwen-32B-4bit`](https://huggingface.co/mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit) | `Qwen4-35B-5.2bit + DFlash2` *(最高 130.5 tok/s)* | ~18–26 GB | 32B–35B 旗舰 + 多 Agent 64K 并发，仍留 >20 GB 空闲给工作 |
 | **48 GB+** *(64–128 GB)* | [`Llama-3.3-70B-Instruct-4bit`](https://huggingface.co/mlx-community/Llama-3.3-70B-Instruct-4bit) | 8-bit 高精度 32B / 70B+ 超大 MoE | ~40 GB+ | 畅跑 70B+ 旗舰或 8-bit 满血精度，搭配超大 SSD 多会话缓存池 |
 
 ## 核心实测 Benchmark（Apple M4 Pro 48GB · 正式 HTTP 接口）
@@ -94,7 +94,7 @@ console.log(res.choices[0].message.content, res.lkvf);
 | :--- | :--- |
 | **统一内存突破运存上限** | **16 GB → `28–60 GB`（`2.3×–5.0×`）** · **24 GB → `42–66 GB`** · **32 GB → `68–84 GB`** · 退出残留 **`0 B`** |
 | **跑大模型不影响日常工作** | **电脑不再卡顿爆内存** — 系统内存保持 `NORMAL` 轻松状态，刷网页 / 办公 / 多开软件照样丝滑，关闭瞬间自动清零 |
-| **比肩商业 API 速度** | **`118.4 tok/s`** MLX（`+47%`，0 显存）· **`110.8 tok/s`** GGUF（`+58%`）· **`102.3 tok/s`** 35B+DFlash2 · **`28.9×–313.7×`** 秒级恢复 |
+| **比肩商业 API 速度** | **`131.8 tok/s`** MLX 4B（`+63%`，0 显存）· **`130.5 tok/s`** 35B+DFlash2（`7.67 tok/cyc`，数学 `88.4` / 2K 长代码 `79.0`）· **`110.8 tok/s`** GGUF · **`28.9×–313.7×`** 秒级恢复 |
 | **零二次压缩权重** | **`0.000000` 精度误差** — 32 GB Mac 直接越级跑 `Qwen4-35B-QAT-5.2bit`（`33.90 → 21.98 GiB`，**立省 `11.92 GiB`**） |
 
 <details>
@@ -102,12 +102,12 @@ console.log(res.choices[0].message.content, res.lkvf);
 
 | 档位 | 模型 | LM Studio | **LocalKVFlash** | Agent 共享 | 8K 恢复 | 等效内存 | 退出 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :-: |
-| **16 GB** | `Qwen3-4B` (MLX) | `76–80.6 t/s` | **`118.4 t/s`** (`+47%`) | **`40.2×`** (`0.14s`) | **`51.1×`** (`0.31s`) | **`28–60 GB`** | `0 B` |
+| **16 GB** | `Qwen3-4B` (MLX) | `76–80.6 t/s` | **`131.8 t/s`** (`+63%`) | **`40.2×`** (`0.14s`) | **`51.1×`** (`0.31s`) | **`28–60 GB`** | `0 B` |
 | **16 GB** | `Qwen3-4B` (GGUF) | `~70.3 t/s` | **`110.8 t/s`** (`+58%`) | **`28.9×`** (`0.18s`) | **`36.4×`** (`0.40s`) | **`28–60 GB`** | `0 B` |
 | **24 GB** | `Gemma4-26B` (MLX) | `62.9 t/s` | **`70.0 t/s`** (`+11%`) | **`30.1×`** (`0.22s`) | **`73.8×`** (`0.24s`) | **`42–66 GB`** | `0 B` |
 | **24 GB** | `Qwen3-30B` (MLX) | `71–73.3 t/s` | **`81.6 t/s`** (`+11%`) | **`31.9×`** (`0.18s`) | **`33.0×`** (`0.51s`) | **`42–66 GB`** | `0 B` |
-| **32 GB** | `Qwen4-35B + DFlash2` | OOM | **`102.3 t/s`** 峰值 | **`38.5×`** (`0.17s`) | **`40.2×`** (`0.44s`) | **`68–84 GB`** | `0 B` |
-| **48 GB** | `Qwen4-35B + DFlash2` | `40.6 t/s` | **`102.3 t/s`** 峰值 | **`313.7×`** (64K) | **`42.5×`** (`0.42s`) | **`96 GB`** | `0 B` |
+| **32 GB** | `Qwen4-35B + DFlash2` | OOM | **`130.5 t/s`** 峰值 *(2K长代码 79.0)* | **`38.5×`** (`0.17s`) | **`40.2×`** (`0.44s`) | **`68–84 GB`** | `0 B` |
+| **48 GB** | `Qwen4-35B + DFlash2` | `40.6 t/s` | **`130.5 t/s`** 峰值 *(数学 88.4)* | **`313.7×`** (64K) | **`42.5×`** (`0.42s`) | **`96 GB`** | `0 B` |
 
 </details>
 
