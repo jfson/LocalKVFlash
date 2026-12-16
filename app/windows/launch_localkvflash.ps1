@@ -12,7 +12,7 @@ if (-not (Test-Path $PyExe)) {
     Write-Host "[LocalKVFlash] Bootstrapping isolated Python runtime in $VenvDir ..."
     New-Item -ItemType Directory -Force -Path (Split-Path $VenvDir) | Out-Null
     $CpuWhlIdx = "https://abetlen.github.io/llama-cpp-python/whl/cpu"
-    $GhWhl = "https://github.com/jfson/LocalKVFlash/releases/download/v0.3.1/localkvflash-0.3.1-py3-none-any.whl"
+    $GhWhl = "https://github.com/jfson/LocalKVFlash/releases/download/v0.3.2/localkvflash-0.3.2-py3-none-any.whl"
     if (Get-Command uv -ErrorAction SilentlyContinue) {
         & uv venv $VenvDir --python 3.12
         & uv pip install --python $PyExe --extra-index-url $CpuWhlIdx "localkvflash[llama-cpp] @ $GhWhl"

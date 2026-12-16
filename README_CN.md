@@ -9,7 +9,7 @@
 本地跑 AI，电脑不再卡顿。LocalKVFlash 借用电脑空闲固态硬盘（SSD）充当临时“扩容内存”，让 16GB / 24GB 笔记本也能流畅跑动原本装不下的大参数开源模型；跑模型的同时刷网页、办公、写代码照样丝滑，关掉软件瞬间自动清空，不占电脑一丁点空间。
 
 <p>
-  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.3.1-111111?style=flat-square" alt="Release v0.3.1"></a>
+  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.3.2-111111?style=flat-square" alt="Release v0.3.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20(MLX)%20%7C%20Windows%20%7C%20Linux-111111?style=flat-square" alt="Platforms">
   <img src="https://img.shields.io/badge/权重误差-0.000000-111111?style=flat-square" alt="0 权重压缩">
@@ -155,9 +155,9 @@ console.log(res.choices[0].message.content, res.lkvf);
 
 | 版本 | 平台 | 产物 | 安装方式 |
 | :--- | :--- | :--- | :--- |
-| **v0.3.1** | **macOS Apple Silicon** | [`LocalKVFlash-0.3.1-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | 拖入 `/Applications` |
-| **v0.3.1** | **Windows 10 / 11** | [`LocalKVFlash-0.3.1-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | 运行 `launch_localkvflash.ps1` |
-| **v0.3.1** | **Linux x64 / arm64** | [`LocalKVFlash-0.3.1-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | 运行 `./install_linux.sh` |
-| **v0.3.1** | **Python SDK & npm CLI** | [`localkvflash-0.3.1`（`.whl` / `.tgz`）](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | `npx localkvflash` / `pip install` |
+| **v0.3.2** | **macOS Apple Silicon** | [`LocalKVFlash-0.3.2-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.2) | 拖入 `/Applications` |
+| **v0.3.2** | **Windows 10 / 11** | [`LocalKVFlash-0.3.2-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.2) | 运行 `launch_localkvflash.ps1` |
+| **v0.3.2** | **Linux x64 / arm64** | [`LocalKVFlash-0.3.2-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.2) | 运行 `./install_linux.sh` |
+| **v0.3.2** | **Python SDK & npm CLI** | [`localkvflash-0.3.2`（`.whl` / `.tgz`）](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.2) | `npx localkvflash` / `pip install` |
 
 MIT © [Jfson Sun](https://github.com/jfson)

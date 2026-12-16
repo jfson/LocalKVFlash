@@ -244,9 +244,11 @@ class LlamaCppBackend(CacheBackend):
 
         bos_str = self._resolve_special_token_str("bos")
         eos_str = self._resolve_special_token_str("eos")
+        from localkvflash.server.tool_parser import normalize_messages_for_chat_template
+
         clean_msgs = [
             {**dict(m), "content": "" if m.get("content") is None else m.get("content")}
-            for m in messages
+            for m in normalize_messages_for_chat_template(messages)
         ]
 
         if tools:

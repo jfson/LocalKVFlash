@@ -11,14 +11,17 @@ Primitives:
 
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 from localkvflash.backends.base import CacheBackend
 from localkvflash.config import LFConfig
+from localkvflash.core.engine_worker import EngineExecutor
 from localkvflash.core.kernel import BasePlugin, FlashKernel
 from localkvflash.core.model_registry import (
     DEFAULT_REGISTRY_PATH,
@@ -62,9 +65,10 @@ class RuntimeController:
         self._paused: bool = False
         self._accelerator_enabled: bool = True
         self._loading_model: str = ""
-        self._active_cancel: Optional[threading.Event] = None
+        self._active_cancels: set[threading.Event] = set()
         self._model_name: str = model_name
         self._model_path: Optional[str] = None
+        self.executor = EngineExecutor(thread_name="lkvf-gpu-engine")
 
         self.backend: Optional[CacheBackend] = backend
         if backend is not None:
@@ -95,8 +99,11 @@ class RuntimeController:
             if self.backend is not None and self.is_model_loaded:
                 if hasattr(self.backend, "attach_draft_model"):
                     if not flag:
-                        self.backend.attach_draft_model(
-                            None, enable_prompt_lookup=False, auto_stack=False
+                        self.executor.run_call(
+                            self.backend.attach_draft_model,
+                            None,
+                            enable_prompt_lookup=False,
+                            auto_stack=False,
                         )
                     else:
                         resolved_draft: Optional[str] = None
@@ -117,8 +124,10 @@ class RuntimeController:
                                 and plan.selected_draft_path
                             ):
                                 resolved_draft = plan.selected_draft_path
-                        self.backend.attach_draft_model(
-                            resolved_draft, enable_prompt_lookup=True
+                        self.executor.run_call(
+                            self.backend.attach_draft_model,
+                            resolved_draft,
+                            enable_prompt_lookup=True,
                         )
                 elif hasattr(self.backend, "accelerator_enabled") or self.backend.name == "llama_cpp":
                     setattr(self.backend, "accelerator_enabled", flag)
@@ -153,33 +162,91 @@ class RuntimeController:
         return "running"
 
     def begin_generation(self) -> threading.Event:
-        """Register a new cancellable generation event."""
+        """Register a new per-request cancellable generation event."""
         ev = threading.Event()
         with self._lock:
-            self._active_cancel = ev
+            self._active_cancels.add(ev)
         return ev
 
     def end_generation(self, ev: threading.Event) -> None:
         with self._lock:
-            if self._active_cancel is ev:
-                self._active_cancel = None
+            self._active_cancels.discard(ev)
 
     def abort_active(self) -> bool:
-        """Immediately abort any in-flight generation."""
+        """Immediately abort all in-flight and queued generations."""
         with self._lock:
-            if self._active_cancel is not None:
-                self._active_cancel.set()
-                return True
-            return False
+            if not self._active_cancels:
+                return False
+            for ev in list(self._active_cancels):
+                ev.set()
+            return True
+
+    async def stream_generation_async(
+        self,
+        be: CacheBackend,
+        *,
+        disconnect_check: Optional[Callable[[], Any]] = None,
+        keepalive_interval: Optional[float] = None,
+        keepalive_sentinel: Any = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[Any]:
+        """Run ``be.stream_generate`` pinned on the single GPU worker thread."""
+        cancel_ev = self.begin_generation()
+        sig = inspect.signature(be.stream_generate)
+        call_kwargs = dict(kwargs)
+        if "cancel_event" in sig.parameters:
+            call_kwargs["cancel_event"] = cancel_ev
+        if "prefix_boundary_tokens" not in sig.parameters:
+            call_kwargs.pop("prefix_boundary_tokens", None)
+        if "prefix_boundaries" not in sig.parameters:
+            call_kwargs.pop("prefix_boundaries", None)
+        try:
+            bound = functools.partial(be.stream_generate, **call_kwargs)
+            async for item in self.executor.stream_async(
+                bound,
+                cancel_event=cancel_ev,
+                disconnect_check=disconnect_check,
+                keepalive_interval=keepalive_interval,
+                keepalive_sentinel=keepalive_sentinel,
+            ):
+                yield item
+        finally:
+            cancel_ev.set()
+            self.end_generation(cancel_ev)
+
+    async def run_generation_async(
+        self,
+        be: CacheBackend,
+        **kwargs: Any,
+    ) -> Any:
+        """Run ``be.generate`` pinned on the single GPU worker thread without blocking ASGI."""
+        cancel_ev = self.begin_generation()
+        sig = inspect.signature(be.generate)
+        call_kwargs = dict(kwargs)
+        if "cancel_event" in sig.parameters:
+            call_kwargs["cancel_event"] = cancel_ev
+        if "prefix_boundary_tokens" not in sig.parameters:
+            call_kwargs.pop("prefix_boundary_tokens", None)
+        if "prefix_boundaries" not in sig.parameters:
+            call_kwargs.pop("prefix_boundaries", None)
+        try:
+            bound = functools.partial(be.generate, **call_kwargs)
+            return await self.executor.run_call_async(
+                bound,
+                cancel_event=cancel_ev,
+            )
+        finally:
+            cancel_ev.set()
+            self.end_generation(cancel_ev)
 
     def pause(self) -> dict[str, Any]:
         """Pause serving: reject new requests (503), abort active gen, flush hot RAM to SSD."""
         with self._lock:
             self._paused = True
             self.abort_active()
-            self.kernel.pause_all()
+            self.executor.run_call(self.kernel.pause_all)
             if self.backend is not None:
-                self.backend.clear_device_cache()
+                self.executor.run_call(self.backend.clear_device_cache)
         return self.status()
 
     def resume(self) -> dict[str, Any]:
@@ -195,10 +262,10 @@ class RuntimeController:
             self.abort_active()
             if self.backend is not None:
                 if hasattr(self.backend, "unload_model"):
-                    self.backend.unload_model()
+                    self.executor.run_call(self.backend.unload_model)
                 else:
-                    self.scheduler.evict_all_hot(persist=True)
-                    self.backend.clear_device_cache()
+                    self.executor.run_call(self.scheduler.evict_all_hot, True)
+                    self.executor.run_call(self.backend.clear_device_cache)
                     self.backend = None
             self._model_name = ""
             self._model_path = None
@@ -231,7 +298,7 @@ class RuntimeController:
 
                     self.scheduler.as_mlx = False
                     backend: CacheBackend = LlamaCppBackend(config=self.config, scheduler=self.scheduler)
-                    backend.load(str(target))
+                    self.executor.run_call(backend.load, str(target))
                     setattr(backend, "accelerator_enabled", self._accelerator_enabled)
                     self._accelerator_plan = build_accelerator_plan(target).to_dict()
                 else:
@@ -243,7 +310,7 @@ class RuntimeController:
                         # Switch scheduler to MLX arrays when transitioning from empty boot
                         self.scheduler.as_mlx = True
                         backend = MLXBackend(config=self.config, scheduler=self.scheduler)
-                    backend.load(str(target))
+                    self.executor.run_call(backend.load, str(target))
 
                     # Auto-stack highest-priority compatible accelerator (DFlash2 > DFlash v1 > MTP > EAGLE-3 > tiny Standard > PromptLookup+async_eval)
                     from localkvflash.backends.accelerators.matcher import build_accelerator_plan
@@ -262,14 +329,20 @@ class RuntimeController:
                     if hasattr(backend, "attach_draft_model"):
                         try:
                             if not self._accelerator_enabled or (draft_path and draft_path.lower() in ("none", "off", "false")):
-                                backend.attach_draft_model(
-                                    None, enable_prompt_lookup=False, auto_stack=False
+                                self.executor.run_call(
+                                    backend.attach_draft_model,
+                                    None,
+                                    enable_prompt_lookup=False,
+                                    auto_stack=False,
                                 )
                             elif resolved_draft:
-                                backend.attach_draft_model(resolved_draft)
+                                self.executor.run_call(backend.attach_draft_model, resolved_draft)
                             elif plan.selected_kind == "prompt_lookup+async_eval":
-                                backend.attach_draft_model(
-                                    None, enable_prompt_lookup=True, auto_stack=False
+                                self.executor.run_call(
+                                    backend.attach_draft_model,
+                                    None,
+                                    enable_prompt_lookup=True,
+                                    auto_stack=False,
                                 )
                         except Exception as exc:
                             logger.warning("Failed to attach draft model %s: %s", resolved_draft, exc)
@@ -313,6 +386,7 @@ class RuntimeController:
             "model_path": self._model_path,
             "backend": self.backend.name if self.backend is not None else "none",
             "accelerator": self.accelerator_info(),
+            "engine": self.executor.status(),
             "kernel": self.kernel.snapshot(),
             "timestamp": time.time(),
         }
@@ -320,8 +394,17 @@ class RuntimeController:
     def close(self, run_lifecycle_cleanup: bool = True) -> None:
         with self._lock:
             self.abort_active()
-            self.kernel.dispose_all()
-            if self.backend is not None:
-                self.backend.close(run_lifecycle_cleanup=run_lifecycle_cleanup)
-            else:
-                self.scheduler.close(run_lifecycle_cleanup=run_lifecycle_cleanup)
+            try:
+                self.executor.run_call(self.kernel.dispose_all)
+                if self.backend is not None and hasattr(self.backend, "close"):
+                    self.executor.run_call(
+                        self.backend.close,
+                        run_lifecycle_cleanup=run_lifecycle_cleanup,
+                    )
+                else:
+                    self.executor.run_call(
+                        self.scheduler.close,
+                        run_lifecycle_cleanup=run_lifecycle_cleanup,
+                    )
+            finally:
+                self.executor.close()

@@ -171,6 +171,59 @@ def _append_system_directive(messages: list[dict[str, Any]], directive: str) -> 
     return out
 
 
+def normalize_messages_for_chat_template(
+    messages: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Normalize OpenAI-format messages so HuggingFace/Qwen4/Llama/Gemma Jinja2 templates never fail.
+
+    Specifically, OpenAI clients pass ``assistant.tool_calls[].function.arguments`` as a JSON
+    string (e.g. ``'{"path": "a.py"}'``), whereas Qwen4 / Transformers Jinja2 templates assert
+    ``arguments is mapping`` and raise ``TemplateError: Unexpected argument types. Expected dict.``
+    unless ``arguments`` is decoded into a Python ``dict``.
+    """
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        entry = dict(m)
+        tcs = entry.get("tool_calls")
+        if isinstance(tcs, list):
+            norm_tcs: list[dict[str, Any]] = []
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                tc_copy = dict(tc)
+                fn = tc_copy.get("function")
+                if isinstance(fn, dict):
+                    fn_copy = dict(fn)
+                    args = fn_copy.get("arguments")
+                    if isinstance(args, str):
+                        raw = args.strip()
+                        if not raw:
+                            fn_copy["arguments"] = {}
+                        else:
+                            try:
+                                parsed = json.loads(raw)
+                                fn_copy["arguments"] = parsed if isinstance(parsed, dict) else {"value": parsed}
+                            except Exception:
+                                fn_copy["arguments"] = {"raw": args}
+                    elif args is None:
+                        fn_copy["arguments"] = {}
+                    tc_copy["function"] = fn_copy
+                elif isinstance(tc_copy.get("arguments"), str):
+                    raw = tc_copy["arguments"].strip()
+                    if not raw:
+                        tc_copy["arguments"] = {}
+                    else:
+                        try:
+                            parsed = json.loads(raw)
+                            tc_copy["arguments"] = parsed if isinstance(parsed, dict) else {"value": parsed}
+                        except Exception:
+                            tc_copy["arguments"] = {"raw": tc_copy["arguments"]}
+                norm_tcs.append(tc_copy)
+            entry["tool_calls"] = norm_tcs
+        out.append(entry)
+    return out
+
+
 def inject_tools_fallback_prompt(
     messages: Sequence[dict[str, Any]],
     tools: Sequence[dict[str, Any]],

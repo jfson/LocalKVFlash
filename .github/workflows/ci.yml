@@ -115,7 +115,7 @@ jobs:
           model_path = tmp_dir / "stories15M-q4_0.gguf"
           url = "https://huggingface.co/ggml-org/tiny-llamas/resolve/main/stories15M-q4_0.gguf"
           print(f"Downloading tiny public GGUF test model -> {model_path} ...")
-          req = urllib.request.Request(url, headers={"User-Agent": "LocalKVFlash-CI/0.3.1"})
+          req = urllib.request.Request(url, headers={"User-Agent": "LocalKVFlash-CI/0.3.2"})
           with urllib.request.urlopen(req, timeout=60) as resp, open(model_path, "wb") as f:
               f.write(resp.read())
           print(f"Downloaded {model_path.stat().st_size:,} bytes")

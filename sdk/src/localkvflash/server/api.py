@@ -11,7 +11,6 @@ Zero-config integration features:
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import inspect
 import json
@@ -28,7 +27,7 @@ import psutil
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from localkvflash import __version__
 from localkvflash.backends.base import CacheBackend, GenerationMetrics
@@ -37,6 +36,20 @@ from localkvflash.config import LFConfig, save_config, set_config_key
 from localkvflash.core.hardware import list_candidate_disks, probe_disk
 from localkvflash.core.model_compat import TOP10_MODEL_FAMILIES
 from localkvflash.runtime import RuntimeController
+from localkvflash.server.agent_adapters import (
+    build_anthropic_message,
+    build_gemini_response,
+    build_responses_object,
+    compute_prefix_boundaries,
+    derive_agent_session_id,
+    flatten_content_blocks,
+    format_sse_event,
+    normalize_role_for_template,
+    openai_tool_calls_to_anthropic_blocks,
+    parse_anthropic_request,
+    parse_gemini_request,
+    parse_responses_request,
+)
 from localkvflash.server.tool_parser import (
     StopSequenceFilter,
     apply_stop_sequences,
@@ -66,6 +79,16 @@ _FORBIDDEN_CACHE_DIRS = {
     "c:\\program files (x86)",
 }
 _TOOL_TAG_PREFIXES = ("<tool_call", "[TOOL_CALLS", "<|python_tag", "<|call:")
+_SSE_KEEPALIVE = object()
+
+
+def _sse_keepalive_seconds() -> float:
+    raw = os.environ.get("LKVF_SSE_KEEPALIVE_SECONDS", "5.0")
+    try:
+        val = float(raw)
+        return val if val > 0 else 0.0
+    except ValueError:
+        return 5.0
 
 def _resolve_webui_html_path() -> Path:
     env_override = os.environ.get("LKVF_WEBUI_HTML")
@@ -88,6 +111,8 @@ _WEBUI_HTML_PATH = _resolve_webui_html_path()
 
 
 class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     role: str
     content: Optional[Any] = None  # str, OpenAI content parts list, or null (assistant tool_calls)
     name: Optional[str] = None
@@ -96,6 +121,8 @@ class ChatMessage(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     model: str = "local"
     messages: list[ChatMessage]
     max_tokens: Optional[int] = Field(default=None, ge=1, le=32768)
@@ -109,9 +136,12 @@ class ChatCompletionRequest(BaseModel):
     stream_options: Optional[dict[str, Any]] = None
     seed: Optional[int] = None
     session_id: Optional[str] = None
+    prompt_cache_key: Optional[str] = None
 
 
 class CompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     model: str = "local"
     prompt: str | list[str]
     max_tokens: int = Field(default=256, ge=1, le=32768)
@@ -123,6 +153,8 @@ class CompletionRequest(BaseModel):
 
 
 class OllamaChatRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     model: str = "local"
     messages: list[ChatMessage]
     stream: bool = True
@@ -130,6 +162,8 @@ class OllamaChatRequest(BaseModel):
 
 
 class OllamaGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     model: str = "local"
     prompt: str
     stream: bool = True
@@ -162,25 +196,16 @@ class AcceleratorToggleRequest(BaseModel):
 
 
 def _flatten_content(content: Any) -> str:
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                parts.append(str(item.get("text", "")))
-            elif isinstance(item, str):
-                parts.append(item)
-        return "\n".join(parts)
-    return str(content)
+    return flatten_content_blocks(content)
 
 
 def _normalize_messages(messages: Sequence[ChatMessage]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in messages:
-        entry: dict[str, Any] = {"role": m.role, "content": _flatten_content(m.content)}
+        entry: dict[str, Any] = {
+            "role": normalize_role_for_template(m.role),
+            "content": _flatten_content(m.content),
+        }
         if m.name:
             entry["name"] = m.name
         if m.tool_call_id:
@@ -233,33 +258,18 @@ def _derive_title(messages: Sequence[dict[str, str]]) -> str:
 
 
 def derive_auto_session_id(
-    messages: Sequence[dict[str, str]],
+    messages: Sequence[dict[str, Any]],
     explicit_session_id: Optional[str] = None,
     header_session_id: Optional[str] = None,
+    prompt_cache_key: Optional[str] = None,
 ) -> str:
-    """Resolve explicit session ID or deterministically fingerprint the opening turn.
-
-    Allows third-party OpenAI/Ollama clients (which never send `session_id`) to keep
-    multi-turn conversations grouped into one stable session with 100% RAM/SSD cache reuse.
-    """
-    if explicit_session_id and explicit_session_id.strip():
-        return explicit_session_id.strip()
-    if header_session_id and header_session_id.strip():
-        return header_session_id.strip()
-
-    anchor: list[str] = []
-    for m in messages:
-        role = m.get("role", "")
-        content = m.get("content", "")
-        if role == "system" and not anchor:
-            anchor.append(f"sys:{content[:512]}")
-        elif role == "user":
-            anchor.append(f"usr:{content[:512]}")
-            break
-    if not anchor:
-        return f"api-{uuid.uuid4().hex[:10]}"
-    digest = hashlib.sha256("\n".join(anchor).encode("utf-8")).hexdigest()[:12]
-    return f"auto-{digest}"
+    """Resolve explicit session ID / prompt_cache_key or stable content-anchored fingerprint."""
+    return derive_agent_session_id(
+        messages,
+        explicit_session_id=explicit_session_id,
+        prompt_cache_key=prompt_cache_key,
+        header_session_id=header_session_id,
+    )
 
 
 def create_app(
@@ -340,57 +350,60 @@ def create_app(
             )
         return rt.backend
 
-    def _compute_system_prefix_boundary(
+    def _compute_prefix_boundaries(
         be: CacheBackend,
         msg_dicts: list[dict[str, Any]],
         prompt_tokens: Sequence[int],
         tools: Optional[Sequence[dict[str, Any]]] = None,
-    ) -> int:
-        """Return exact token boundary of leading system/developer prompt (for Agent cross-session sharing)."""
-        sys_msgs: list[dict[str, Any]] = []
-        for m in msg_dicts:
-            if m.get("role") in ("system", "developer"):
-                sys_msgs.append(m)
-            else:
-                break
-        if not sys_msgs or len(sys_msgs) >= len(msg_dicts):
-            return 0
-        try:
-            sys_tokens = _encode_messages_safe(
-                be, sys_msgs, add_generation_prompt=False, tools=tools
-            )
-        except Exception:
-            return 0
-        # Verify exact prefix match (some chat templates merge system into first user turn)
-        lcp = 0
-        limit = min(len(sys_tokens), len(prompt_tokens) - 1)
-        while lcp < limit and int(sys_tokens[lcp]) == int(prompt_tokens[lcp]):
-            lcp += 1
-        return lcp if lcp >= 128 else 0
+        explicit_msg_indices: Optional[Sequence[int]] = None,
+    ) -> list[int]:
+        """Return multi-level semantic prefix token boundaries for Agent KV sharing."""
+        return compute_prefix_boundaries(
+            encode_fn=lambda msgs, add_generation_prompt=False, tools=None: _encode_messages_safe(
+                be, msgs, add_generation_prompt=add_generation_prompt, tools=tools
+            ),
+            messages=msg_dicts,
+            prompt_tokens=prompt_tokens,
+            tools=tools,
+            explicit_msg_indices=explicit_msg_indices,
+        )
 
-    def _stream_with_cancel(be: CacheBackend, **kwargs: Any):
-        cancel_ev = rt.begin_generation()
-        # Pass optional kwargs only if backend supports them (keeps stub test backends compatible)
-        import inspect
+    def _partial_tool_prefix_len(text: str) -> int:
+        """Return length of longest suffix of ``text`` that prefixes any tool-call tag."""
+        best = 0
+        for prefix in _TOOL_TAG_PREFIXES:
+            limit = min(len(text), len(prefix) - 1)
+            for k in range(limit, best, -1):
+                if text.endswith(prefix[:k]):
+                    best = k
+                    break
+        return best
 
-        sig = inspect.signature(be.stream_generate)
-        if "cancel_event" in sig.parameters:
-            kwargs["cancel_event"] = cancel_ev
-        if "prefix_boundary_tokens" not in sig.parameters:
-            kwargs.pop("prefix_boundary_tokens", None)
-        try:
-            yield from be.stream_generate(**kwargs)
-        finally:
-            cancel_ev.set()
-            rt.end_generation(cancel_ev)
-
-    def _generate_with_opts(be: CacheBackend, **kwargs: Any):
-        import inspect
-
-        sig = inspect.signature(be.generate)
-        if "prefix_boundary_tokens" not in sig.parameters:
-            kwargs.pop("prefix_boundary_tokens", None)
-        return be.generate(**kwargs)
+    def _build_lkvf_meta(
+        metrics: GenerationMetrics,
+        *,
+        active_accel: str,
+        include_bytes: bool = False,
+    ) -> dict[str, Any]:
+        meta: dict[str, Any] = {
+            "session_id": metrics.session_id,
+            "restore_source": metrics.restore_source,
+            "matched_tokens": metrics.matched_tokens,
+            "prefill_tokens": metrics.prefill_tokens,
+            "ttft_seconds": round(metrics.ttft_seconds, 4),
+            "decode_tps": round(metrics.decode_tps, 2),
+            "accelerator": metrics.accelerator_mode or active_accel,
+            "avg_tokens_per_step": round(metrics.avg_tokens_per_step, 2),
+            "tokens_per_cycle": round(metrics.tokens_per_cycle, 2),
+            "accept_rate": round(metrics.accept_rate, 3),
+            "draft_precision": metrics.draft_precision
+            or str(rt.accelerator_info().get("draft_precision", "")),
+            "circuit_breaks": metrics.circuit_breaks,
+            **({"stage_ms": metrics.stage_ms} if metrics.stage_ms else {}),
+        }
+        if include_bytes:
+            meta["bytes_read"] = metrics.bytes_read
+        return meta
 
     live_telemetry: dict[str, Any] = {
         "last_decode_tps": 0.0,
@@ -435,20 +448,40 @@ def create_app(
             }
         )
 
-    def _verify_auth(authorization: Optional[str] = Header(default=None)) -> None:
+    def _verify_auth(
+        request: Request,
+        authorization: Optional[str] = Header(default=None),
+        x_api_key: Optional[str] = Header(default=None),
+        x_goog_api_key: Optional[str] = Header(default=None),
+    ) -> None:
         if not config.server.api_key:
             return
-        expected = f"Bearer {config.server.api_key}"
-        if not authorization or not hmac.compare_digest(authorization, expected):
-            raise HTTPException(status_code=401, detail="Invalid or missing Bearer token")
+        expected_bearer = f"Bearer {config.server.api_key}"
+        if authorization and hmac.compare_digest(authorization, expected_bearer):
+            return
+        if x_api_key and hmac.compare_digest(x_api_key, config.server.api_key):
+            return
+        if x_goog_api_key and hmac.compare_digest(x_goog_api_key, config.server.api_key):
+            return
+        q_key = request.query_params.get("key")
+        if q_key and hmac.compare_digest(q_key, config.server.api_key):
+            return
+        raise HTTPException(status_code=401, detail="Invalid or missing API key / Bearer token")
 
     def _verify_admin_guard(
         request: Request,
         authorization: Optional[str] = Header(default=None),
+        x_api_key: Optional[str] = Header(default=None),
+        x_goog_api_key: Optional[str] = Header(default=None),
         origin: Optional[str] = Header(default=None),
     ) -> None:
         """Protect /lkvf/* local control plane from cross-origin CSRF & DNS rebinding."""
-        _verify_auth(authorization)
+        _verify_auth(
+            request=request,
+            authorization=authorization,
+            x_api_key=x_api_key,
+            x_goog_api_key=x_goog_api_key,
+        )
         if origin is not None:
             if not _is_allowed_origin(origin):
                 raise HTTPException(
@@ -491,6 +524,7 @@ def create_app(
             "model": rt.model_name,
             "backend": rt.backend.name if rt.backend is not None else "none",
             "accelerator": rt.accelerator_info(),
+            "engine": rt.executor.status(),
             "architecture": rt.backend.architecture_info() if rt.is_model_loaded and rt.backend else {},
         }
 
@@ -512,21 +546,42 @@ def create_app(
                 {
                     "id": rt.model_name,
                     "object": "model",
+                    "created": int(time.time()),
                     "owned_by": "localkvflash",
                 }
             )
         return {"object": "list", "data": data}
 
+    @app.get("/v1/models/{model_id:path}", dependencies=[Depends(_verify_auth)])
+    def retrieve_model(model_id: str) -> dict[str, Any]:
+        """Single-model metadata endpoint queried by WorkBuddy, Cursor, and OpenAI SDKs."""
+        if not rt.is_model_loaded:
+            raise HTTPException(status_code=404, detail="No model currently loaded")
+        return {
+            "id": rt.model_name,
+            "object": "model",
+            "created": int(time.time()),
+            "owned_by": "localkvflash",
+            "requested_id": model_id,
+        }
+
     @app.post("/v1/chat/completions", dependencies=[Depends(_verify_auth)])
-    def chat_completions(
+    async def chat_completions(
         req: ChatCompletionRequest,
+        request: Request,
         x_session_id: Optional[str] = Header(default=None),
+        x_conversation_id: Optional[str] = Header(default=None),
+        x_codex_session_id: Optional[str] = Header(default=None),
     ) -> Any:
         be = _require_ready()
         active_model = rt.model_name
         msg_dicts = _normalize_messages(req.messages)
+        hdr_sid = x_session_id or x_conversation_id or x_codex_session_id
         session_id = derive_auto_session_id(
-            msg_dicts, explicit_session_id=req.session_id, header_session_id=x_session_id
+            msg_dicts,
+            explicit_session_id=req.session_id,
+            prompt_cache_key=req.prompt_cache_key,
+            header_session_id=hdr_sid,
         )
         title = _derive_title(msg_dicts)
         eff_max_tokens = req.max_completion_tokens or req.max_tokens or 512
@@ -537,34 +592,14 @@ def create_app(
         prompt_tokens = _encode_messages_safe(
             be, eff_msgs, add_generation_prompt=True, tools=eff_tools
         )
-        sys_prefix_boundary = _compute_system_prefix_boundary(
+        prefix_bounds = _compute_prefix_boundaries(
             be, eff_msgs, prompt_tokens, tools=eff_tools
         )
+        sys_prefix_boundary = prefix_bounds[0] if prefix_bounds else 0
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
         active_accel = str(rt.accelerator_info().get("mode", "none"))
         include_usage = bool((req.stream_options or {}).get("include_usage", False))
-
-        def _build_lkvf_meta(metrics: GenerationMetrics, *, include_bytes: bool = False) -> dict[str, Any]:
-            meta: dict[str, Any] = {
-                "session_id": metrics.session_id,
-                "restore_source": metrics.restore_source,
-                "matched_tokens": metrics.matched_tokens,
-                "prefill_tokens": metrics.prefill_tokens,
-                "ttft_seconds": round(metrics.ttft_seconds, 4),
-                "decode_tps": round(metrics.decode_tps, 2),
-                "accelerator": metrics.accelerator_mode or active_accel,
-                "avg_tokens_per_step": round(metrics.avg_tokens_per_step, 2),
-                "tokens_per_cycle": round(metrics.tokens_per_cycle, 2),
-                "accept_rate": round(metrics.accept_rate, 3),
-                "draft_precision": metrics.draft_precision
-                or str(rt.accelerator_info().get("draft_precision", "")),
-                "circuit_breaks": metrics.circuit_breaks,
-                **({"stage_ms": metrics.stage_ms} if metrics.stage_ms else {}),
-            }
-            if include_bytes:
-                meta["bytes_read"] = metrics.bytes_read
-            return meta
 
         if req.stream:
             force_tool_buffer = bool(
@@ -574,17 +609,6 @@ def create_app(
                     or isinstance(req.tool_choice, dict)
                 )
             )
-
-            def _partial_tool_prefix_len(text: str) -> int:
-                """Return length of longest suffix of ``text`` that prefixes any tool-call tag."""
-                best = 0
-                for prefix in _TOOL_TAG_PREFIXES:
-                    limit = min(len(text), len(prefix) - 1)
-                    for k in range(limit, best, -1):
-                        if text.endswith(prefix[:k]):
-                            best = k
-                            break
-                return best
 
             def _make_delta_sse(delta: dict[str, Any], finish_reason: Optional[str] = None, extra: Optional[dict[str, Any]] = None) -> str:
                 payload: dict[str, Any] = {
@@ -598,7 +622,7 @@ def create_app(
                     payload.update(extra)
                 return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
-            def _event_stream():
+            async def _event_stream():
                 stop_filter = StopSequenceFilter(stops)
                 emitted_text: list[str] = []
                 pending_text = ""
@@ -606,18 +630,27 @@ def create_app(
                 tool_buf_parts: list[str] = []
                 final_metrics: Optional[GenerationMetrics] = None
                 est_decode_chunks = 0
+                sent_role = False
 
-                def _consume_safe_text(seg: str):
+                def _emit_delta(delta: dict[str, Any]) -> str:
+                    nonlocal sent_role
+                    if not sent_role:
+                        sent_role = True
+                        delta = {"role": "assistant", **delta}
+                    return _make_delta_sse(delta)
+
+                def _consume_safe_text(seg: str) -> list[str]:
                     nonlocal pending_text, capturing_tool
+                    out_events: list[str] = []
                     if not seg:
-                        return
+                        return out_events
                     if not eff_tools:
                         emitted_text.append(seg)
-                        yield _make_delta_sse({"content": seg})
-                        return
+                        out_events.append(_emit_delta({"content": seg}))
+                        return out_events
                     if capturing_tool:
                         tool_buf_parts.append(seg)
-                        return
+                        return out_events
                     pending_text += seg
                     earliest_tag: Optional[int] = None
                     for prefix in _TOOL_TAG_PREFIXES:
@@ -628,21 +661,25 @@ def create_app(
                         before = pending_text[:earliest_tag]
                         if before:
                             emitted_text.append(before)
-                            yield _make_delta_sse({"content": before})
+                            out_events.append(_emit_delta({"content": before}))
                         tool_buf_parts.append(pending_text[earliest_tag:])
                         pending_text = ""
                         capturing_tool = True
-                        return
+                        return out_events
                     hold = _partial_tool_prefix_len(pending_text)
                     safe_len = len(pending_text) - hold
                     if safe_len > 0:
                         emit = pending_text[:safe_len]
                         pending_text = pending_text[safe_len:]
                         emitted_text.append(emit)
-                        yield _make_delta_sse({"content": emit})
+                        out_events.append(_emit_delta({"content": emit}))
+                    return out_events
 
-                for chunk, metrics in _stream_with_cancel(
+                async for item in rt.stream_generation_async(
                     be,
+                    disconnect_check=request.is_disconnected,
+                    keepalive_interval=_sse_keepalive_seconds() or None,
+                    keepalive_sentinel=_SSE_KEEPALIVE,
                     session_id=session_id,
                     prompt_tokens=prompt_tokens,
                     max_tokens=eff_max_tokens,
@@ -651,12 +688,18 @@ def create_app(
                     persist_after_turn=True,
                     title=title,
                     prefix_boundary_tokens=sys_prefix_boundary,
+                    prefix_boundaries=prefix_bounds,
                 ):
+                    if item is _SSE_KEEPALIVE:
+                        yield ": keep-alive\n\n"
+                        continue
+                    chunk, metrics = item
                     if chunk:
                         est_decode_chunks += 1
                         safe_chunk, hit_stop = stop_filter.push(chunk)
                         if safe_chunk:
-                            yield from _consume_safe_text(safe_chunk)
+                            for ev in _consume_safe_text(safe_chunk):
+                                yield ev
                         if hit_stop:
                             break
                     if metrics is not None:
@@ -664,7 +707,8 @@ def create_app(
 
                 tail = stop_filter.flush()
                 if tail:
-                    yield from _consume_safe_text(tail)
+                    for ev in _consume_safe_text(tail):
+                        yield ev
 
                 parsed_tool_calls: list[dict[str, Any]] = []
                 if eff_tools and capturing_tool:
@@ -675,9 +719,9 @@ def create_app(
                     if parsed_tool_calls:
                         if clean_rem:
                             emitted_text.append(clean_rem)
-                            yield _make_delta_sse({"content": clean_rem})
+                            yield _emit_delta({"content": clean_rem})
                         for idx, tc in enumerate(parsed_tool_calls):
-                            yield _make_delta_sse(
+                            yield _emit_delta(
                                 {
                                     "tool_calls": [
                                         {
@@ -691,10 +735,10 @@ def create_app(
                             )
                     elif raw_tool_str:
                         emitted_text.append(raw_tool_str)
-                        yield _make_delta_sse({"content": raw_tool_str})
+                        yield _emit_delta({"content": raw_tool_str})
                 elif pending_text:
                     emitted_text.append(pending_text)
-                    yield _make_delta_sse({"content": pending_text})
+                    yield _emit_delta({"content": pending_text})
 
                 finish_reason = "tool_calls" if parsed_tool_calls else "stop"
                 assistant_text = "".join(emitted_text)
@@ -709,10 +753,13 @@ def create_app(
                 extra_final: dict[str, Any] = {}
                 if final_metrics is not None:
                     _record_metrics(final_metrics)
-                    extra_final["lkvf"] = _build_lkvf_meta(final_metrics)
+                    extra_final["lkvf"] = _build_lkvf_meta(final_metrics, active_accel=active_accel)
                     if include_usage:
                         extra_final["usage"] = {
                             "prompt_tokens": final_metrics.total_prompt_tokens,
+                            "prompt_tokens_details": {
+                                "cached_tokens": final_metrics.matched_tokens,
+                            },
                             "completion_tokens": final_metrics.decode_tokens,
                             "total_tokens": final_metrics.total_prompt_tokens
                             + final_metrics.decode_tokens,
@@ -720,6 +767,7 @@ def create_app(
                 elif include_usage:
                     extra_final["usage"] = {
                         "prompt_tokens": len(prompt_tokens),
+                        "prompt_tokens_details": {"cached_tokens": 0},
                         "completion_tokens": est_decode_chunks,
                         "total_tokens": len(prompt_tokens) + est_decode_chunks,
                     }
@@ -730,10 +778,14 @@ def create_app(
             return StreamingResponse(
                 _event_stream(),
                 media_type="text/event-stream",
-                headers={"X-LKVF-Accelerator": active_accel},
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "X-LKVF-Accelerator": active_accel,
+                },
             )
 
-        result = _generate_with_opts(
+        result = await rt.run_generation_async(
             be,
             session_id=session_id,
             prompt_tokens=prompt_tokens,
@@ -743,6 +795,7 @@ def create_app(
             persist_after_turn=True,
             title=title,
             prefix_boundary_tokens=sys_prefix_boundary,
+            prefix_boundaries=prefix_bounds,
         )
         text, _ = apply_stop_sequences(result.text, stops)
         tool_calls: list[dict[str, Any]] = []
@@ -778,10 +831,11 @@ def create_app(
             ],
             "usage": {
                 "prompt_tokens": m.total_prompt_tokens,
+                "prompt_tokens_details": {"cached_tokens": m.matched_tokens},
                 "completion_tokens": m.decode_tokens,
                 "total_tokens": m.total_prompt_tokens + m.decode_tokens,
             },
-            "lkvf": _build_lkvf_meta(m, include_bytes=True),
+            "lkvf": _build_lkvf_meta(m, active_accel=active_accel, include_bytes=True),
         }
         draft_prec = m.draft_precision or str(rt.accelerator_info().get("draft_precision", ""))
         return JSONResponse(
@@ -798,9 +852,979 @@ def create_app(
             },
         )
 
+    # -------------------- OpenAI Responses API (/v1/responses — Codex CLI) --------------------
+    @app.post("/v1/responses", dependencies=[Depends(_verify_auth)])
+    async def openai_responses(
+        request: Request,
+        x_session_id: Optional[str] = Header(default=None),
+        x_codex_session_id: Optional[str] = Header(default=None),
+    ) -> Any:
+        """OpenAI Responses API endpoint required by Codex CLI (`wire_api = "responses"`)."""
+        be = _require_ready()
+        raw_body = await request.json()
+        parsed = parse_responses_request(raw_body)
+        active_model = rt.model_name
+        msg_dicts = parsed["messages"]
+        stops = normalize_stop_sequences(parsed["stops"])
+        eff_msgs, eff_tools, allowed_tool_names = prepare_tools_for_prompt(
+            msg_dicts, parsed["tools"], parsed["tool_choice"]
+        )
+        session_id = derive_auto_session_id(
+            msg_dicts,
+            prompt_cache_key=parsed["prompt_cache_key"],
+            header_session_id=x_session_id or x_codex_session_id,
+        )
+        title = _derive_title(msg_dicts)
+        prompt_tokens = _encode_messages_safe(
+            be, eff_msgs, add_generation_prompt=True, tools=eff_tools
+        )
+        prefix_bounds = _compute_prefix_boundaries(
+            be, eff_msgs, prompt_tokens, tools=eff_tools
+        )
+        sys_prefix_boundary = prefix_bounds[0] if prefix_bounds else 0
+        response_id = f"resp_{uuid.uuid4().hex[:16]}"
+        created = int(time.time())
+        active_accel = str(rt.accelerator_info().get("mode", "none"))
+
+        if parsed["stream"]:
+            force_tool_buffer = bool(
+                eff_tools
+                and (
+                    (isinstance(parsed["tool_choice"], str) and parsed["tool_choice"].strip().lower() == "required")
+                    or isinstance(parsed["tool_choice"], dict)
+                )
+            )
+
+            async def _responses_stream():
+                base_resp = build_responses_object(
+                    response_id=response_id,
+                    created=created,
+                    model=active_model,
+                    text="",
+                    tool_calls=[],
+                    input_tokens=len(prompt_tokens),
+                    output_tokens=0,
+                    status="in_progress",
+                )
+                base_resp["output"] = []
+                yield format_sse_event("response.created", {"type": "response.created", "response": base_resp})
+                yield format_sse_event("response.in_progress", {"type": "response.in_progress", "response": base_resp})
+
+                msg_item_id = f"msg_{uuid.uuid4().hex[:12]}"
+                msg_started = False
+                output_index = 0
+                emitted_text: list[str] = []
+                pending_text = ""
+                capturing_tool = force_tool_buffer
+                tool_buf_parts: list[str] = []
+                stop_filter = StopSequenceFilter(stops)
+                final_metrics: Optional[GenerationMetrics] = None
+                est_tokens = 0
+
+                def _emit_text_delta(seg: str) -> list[str]:
+                    nonlocal msg_started
+                    evts: list[str] = []
+                    if not seg:
+                        return evts
+                    if not msg_started:
+                        msg_started = True
+                        evts.append(
+                            format_sse_event(
+                                "response.output_item.added",
+                                {
+                                    "type": "response.output_item.added",
+                                    "output_index": output_index,
+                                    "item": {
+                                        "id": msg_item_id,
+                                        "type": "message",
+                                        "status": "in_progress",
+                                        "role": "assistant",
+                                        "content": [],
+                                    },
+                                },
+                            )
+                        )
+                        evts.append(
+                            format_sse_event(
+                                "response.content_part.added",
+                                {
+                                    "type": "response.content_part.added",
+                                    "item_id": msg_item_id,
+                                    "output_index": output_index,
+                                    "content_index": 0,
+                                    "part": {"type": "output_text", "text": "", "annotations": []},
+                                },
+                            )
+                        )
+                    emitted_text.append(seg)
+                    evts.append(
+                        format_sse_event(
+                            "response.output_text.delta",
+                            {
+                                "type": "response.output_text.delta",
+                                "item_id": msg_item_id,
+                                "output_index": output_index,
+                                "content_index": 0,
+                                "delta": seg,
+                            },
+                        )
+                    )
+                    return evts
+
+                def _consume_seg(seg: str) -> list[str]:
+                    nonlocal pending_text, capturing_tool
+                    if not seg:
+                        return []
+                    if not eff_tools:
+                        return _emit_text_delta(seg)
+                    if capturing_tool:
+                        tool_buf_parts.append(seg)
+                        return []
+                    pending_text += seg
+                    earliest_tag: Optional[int] = None
+                    for prefix in _TOOL_TAG_PREFIXES:
+                        idx = pending_text.find(prefix)
+                        if idx != -1 and (earliest_tag is None or idx < earliest_tag):
+                            earliest_tag = idx
+                    if earliest_tag is not None:
+                        evts = _emit_text_delta(pending_text[:earliest_tag]) if earliest_tag > 0 else []
+                        tool_buf_parts.append(pending_text[earliest_tag:])
+                        pending_text = ""
+                        capturing_tool = True
+                        return evts
+                    hold = _partial_tool_prefix_len(pending_text)
+                    safe_len = len(pending_text) - hold
+                    if safe_len > 0:
+                        emit = pending_text[:safe_len]
+                        pending_text = pending_text[safe_len:]
+                        return _emit_text_delta(emit)
+                    return []
+
+                async for item in rt.stream_generation_async(
+                    be,
+                    disconnect_check=request.is_disconnected,
+                    keepalive_interval=_sse_keepalive_seconds() or None,
+                    keepalive_sentinel=_SSE_KEEPALIVE,
+                    session_id=session_id,
+                    prompt_tokens=prompt_tokens,
+                    max_tokens=parsed["max_tokens"],
+                    temperature=parsed["temperature"],
+                    top_p=parsed["top_p"],
+                    persist_after_turn=True,
+                    title=title,
+                    prefix_boundary_tokens=sys_prefix_boundary,
+                    prefix_boundaries=prefix_bounds,
+                ):
+                    if item is _SSE_KEEPALIVE:
+                        yield ": keep-alive\n\n"
+                        continue
+                    chunk, metrics = item
+                    if chunk:
+                        est_tokens += 1
+                        safe_chunk, hit_stop = stop_filter.push(chunk)
+                        if safe_chunk:
+                            for ev in _consume_seg(safe_chunk):
+                                yield ev
+                        if hit_stop:
+                            break
+                    if metrics is not None:
+                        final_metrics = metrics
+
+                tail = stop_filter.flush()
+                if tail:
+                    for ev in _consume_seg(tail):
+                        yield ev
+
+                parsed_tool_calls: list[dict[str, Any]] = []
+                if eff_tools and capturing_tool:
+                    raw_tool_str = "".join(tool_buf_parts)
+                    clean_rem, parsed_tool_calls = extract_tool_calls(raw_tool_str, allowed_tool_names)
+                    if parsed_tool_calls:
+                        if clean_rem:
+                            for ev in _emit_text_delta(clean_rem):
+                                yield ev
+                    elif raw_tool_str:
+                        for ev in _emit_text_delta(raw_tool_str):
+                            yield ev
+                elif pending_text:
+                    for ev in _emit_text_delta(pending_text):
+                        yield ev
+
+                full_text = "".join(emitted_text)
+                if msg_started:
+                    yield format_sse_event(
+                        "response.output_text.done",
+                        {
+                            "type": "response.output_text.done",
+                            "item_id": msg_item_id,
+                            "output_index": output_index,
+                            "content_index": 0,
+                            "text": full_text,
+                        },
+                    )
+                    yield format_sse_event(
+                        "response.content_part.done",
+                        {
+                            "type": "response.content_part.done",
+                            "item_id": msg_item_id,
+                            "output_index": output_index,
+                            "content_index": 0,
+                            "part": {"type": "output_text", "text": full_text, "annotations": []},
+                        },
+                    )
+                    yield format_sse_event(
+                        "response.output_item.done",
+                        {
+                            "type": "response.output_item.done",
+                            "output_index": output_index,
+                            "item": {
+                                "id": msg_item_id,
+                                "type": "message",
+                                "status": "completed",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": full_text, "annotations": []}],
+                            },
+                        },
+                    )
+                    output_index += 1
+
+                for tc in parsed_tool_calls:
+                    fn = tc.get("function") or {}
+                    fc_item_id = f"fc_{uuid.uuid4().hex[:12]}"
+                    call_id = str(tc.get("id") or f"call_{uuid.uuid4().hex[:12]}")
+                    fname = str(fn.get("name") or "")
+                    fargs = str(fn.get("arguments") or "{}")
+                    fc_item = {
+                        "id": fc_item_id,
+                        "type": "function_call",
+                        "status": "in_progress",
+                        "call_id": call_id,
+                        "name": fname,
+                        "arguments": "",
+                    }
+                    yield format_sse_event(
+                        "response.output_item.added",
+                        {"type": "response.output_item.added", "output_index": output_index, "item": fc_item},
+                    )
+                    yield format_sse_event(
+                        "response.function_call_arguments.delta",
+                        {
+                            "type": "response.function_call_arguments.delta",
+                            "item_id": fc_item_id,
+                            "output_index": output_index,
+                            "delta": fargs,
+                        },
+                    )
+                    yield format_sse_event(
+                        "response.function_call_arguments.done",
+                        {
+                            "type": "response.function_call_arguments.done",
+                            "item_id": fc_item_id,
+                            "output_index": output_index,
+                            "arguments": fargs,
+                        },
+                    )
+                    fc_done = {**fc_item, "status": "completed", "arguments": fargs}
+                    yield format_sse_event(
+                        "response.output_item.done",
+                        {"type": "response.output_item.done", "output_index": output_index, "item": fc_done},
+                    )
+                    output_index += 1
+
+                assistant_entry: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": full_text if (full_text or not parsed_tool_calls) else None,
+                }
+                if parsed_tool_calls:
+                    assistant_entry["tool_calls"] = parsed_tool_calls
+                rt.scheduler.index.replace_messages(session_id, list(msg_dicts) + [assistant_entry])
+
+                in_toks = final_metrics.total_prompt_tokens if final_metrics else len(prompt_tokens)
+                out_toks = final_metrics.decode_tokens if final_metrics else est_tokens
+                cached_toks = final_metrics.matched_tokens if final_metrics else 0
+                lkvf_m = None
+                if final_metrics is not None:
+                    _record_metrics(final_metrics, endpoint="/v1/responses")
+                    lkvf_m = _build_lkvf_meta(final_metrics, active_accel=active_accel)
+
+                done_resp = build_responses_object(
+                    response_id=response_id,
+                    created=created,
+                    model=active_model,
+                    text=full_text,
+                    tool_calls=parsed_tool_calls,
+                    input_tokens=in_toks,
+                    output_tokens=out_toks,
+                    cached_tokens=cached_toks,
+                    status="completed",
+                    lkvf_meta=lkvf_m,
+                )
+                yield format_sse_event("response.completed", {"type": "response.completed", "response": done_resp})
+
+            return StreamingResponse(
+                _responses_stream(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "X-LKVF-Accelerator": active_accel,
+                },
+            )
+
+        res = await rt.run_generation_async(
+            be,
+            session_id=session_id,
+            prompt_tokens=prompt_tokens,
+            max_tokens=parsed["max_tokens"],
+            temperature=parsed["temperature"],
+            top_p=parsed["top_p"],
+            persist_after_turn=True,
+            title=title,
+            prefix_boundary_tokens=sys_prefix_boundary,
+            prefix_boundaries=prefix_bounds,
+        )
+        text, _ = apply_stop_sequences(res.text, stops)
+        tool_calls: list[dict[str, Any]] = []
+        if eff_tools:
+            clean_text, tool_calls = extract_tool_calls(text, allowed_tool_names)
+            if tool_calls:
+                text = clean_text
+        assistant_msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": text if (text or not tool_calls) else None,
+        }
+        if tool_calls:
+            assistant_msg["tool_calls"] = tool_calls
+        rt.scheduler.index.replace_messages(session_id, list(msg_dicts) + [assistant_msg])
+        m = res.metrics
+        _record_metrics(m, endpoint="/v1/responses")
+        return JSONResponse(
+            content=build_responses_object(
+                response_id=response_id,
+                created=created,
+                model=active_model,
+                text=text,
+                tool_calls=tool_calls,
+                input_tokens=m.total_prompt_tokens,
+                output_tokens=m.decode_tokens,
+                cached_tokens=m.matched_tokens,
+                lkvf_meta=_build_lkvf_meta(m, active_accel=active_accel, include_bytes=True),
+            ),
+            headers={"X-LKVF-Accelerator": m.accelerator_mode or active_accel},
+        )
+
+    # -------------------- Anthropic Messages API (/v1/messages — Claude Code) --------------------
+    @app.post("/v1/messages/count_tokens", dependencies=[Depends(_verify_auth)])
+    async def anthropic_count_tokens(request: Request) -> dict[str, int]:
+        """Anthropic token-counting endpoint queried by Claude Code before context compaction."""
+        be = _require_ready()
+        raw_body = await request.json()
+        parsed = parse_anthropic_request(raw_body)
+        eff_msgs, eff_tools, _ = prepare_tools_for_prompt(
+            parsed["messages"], parsed["tools"], parsed["tool_choice"]
+        )
+        prompt_tokens = _encode_messages_safe(
+            be, eff_msgs, add_generation_prompt=True, tools=eff_tools
+        )
+        return {"input_tokens": len(prompt_tokens)}
+
+    @app.post("/v1/messages", dependencies=[Depends(_verify_auth)])
+    async def anthropic_messages(
+        request: Request,
+        x_session_id: Optional[str] = Header(default=None),
+    ) -> Any:
+        """Anthropic Messages API endpoint for native Claude Code integration."""
+        be = _require_ready()
+        raw_body = await request.json()
+        parsed = parse_anthropic_request(raw_body)
+        active_model = rt.model_name
+        msg_dicts = parsed["messages"]
+        stops = normalize_stop_sequences(parsed["stops"])
+        eff_msgs, eff_tools, allowed_tool_names = prepare_tools_for_prompt(
+            msg_dicts, parsed["tools"], parsed["tool_choice"]
+        )
+        session_id = derive_auto_session_id(
+            msg_dicts,
+            explicit_session_id=parsed["session_hint"],
+            header_session_id=x_session_id,
+        )
+        title = _derive_title(msg_dicts)
+        prompt_tokens = _encode_messages_safe(
+            be, eff_msgs, add_generation_prompt=True, tools=eff_tools
+        )
+        prefix_bounds = _compute_prefix_boundaries(
+            be,
+            eff_msgs,
+            prompt_tokens,
+            tools=eff_tools,
+            explicit_msg_indices=parsed["cache_breakpoint_indices"],
+        )
+        sys_prefix_boundary = prefix_bounds[0] if prefix_bounds else 0
+        msg_id = f"msg_{uuid.uuid4().hex[:16]}"
+        active_accel = str(rt.accelerator_info().get("mode", "none"))
+
+        if parsed["stream"]:
+            force_tool_buffer = bool(
+                eff_tools
+                and (
+                    (isinstance(parsed["tool_choice"], str) and parsed["tool_choice"].strip().lower() == "required")
+                    or isinstance(parsed["tool_choice"], dict)
+                )
+            )
+
+            async def _anthropic_stream():
+                yield format_sse_event(
+                    "message_start",
+                    {
+                        "type": "message_start",
+                        "message": {
+                            "id": msg_id,
+                            "type": "message",
+                            "role": "assistant",
+                            "model": active_model,
+                            "content": [],
+                            "stop_reason": None,
+                            "stop_sequence": None,
+                            "usage": {
+                                "input_tokens": len(prompt_tokens),
+                                "cache_creation_input_tokens": 0,
+                                "cache_read_input_tokens": 0,
+                                "output_tokens": 0,
+                            },
+                        },
+                    },
+                )
+
+                block_index = 0
+                text_block_open = False
+                emitted_text: list[str] = []
+                pending_text = ""
+                capturing_tool = force_tool_buffer
+                tool_buf_parts: list[str] = []
+                stop_filter = StopSequenceFilter(stops)
+                hit_stop_seq = False
+                final_metrics: Optional[GenerationMetrics] = None
+                est_tokens = 0
+
+                def _emit_text(seg: str) -> list[str]:
+                    nonlocal text_block_open
+                    evts: list[str] = []
+                    if not seg:
+                        return evts
+                    if not text_block_open:
+                        text_block_open = True
+                        evts.append(
+                            format_sse_event(
+                                "content_block_start",
+                                {
+                                    "type": "content_block_start",
+                                    "index": block_index,
+                                    "content_block": {"type": "text", "text": ""},
+                                },
+                            )
+                        )
+                    emitted_text.append(seg)
+                    evts.append(
+                        format_sse_event(
+                            "content_block_delta",
+                            {
+                                "type": "content_block_delta",
+                                "index": block_index,
+                                "delta": {"type": "text_delta", "text": seg},
+                            },
+                        )
+                    )
+                    return evts
+
+                def _consume_seg(seg: str) -> list[str]:
+                    nonlocal pending_text, capturing_tool
+                    if not seg:
+                        return []
+                    if not eff_tools:
+                        return _emit_text(seg)
+                    if capturing_tool:
+                        tool_buf_parts.append(seg)
+                        return []
+                    pending_text += seg
+                    earliest_tag: Optional[int] = None
+                    for prefix in _TOOL_TAG_PREFIXES:
+                        idx = pending_text.find(prefix)
+                        if idx != -1 and (earliest_tag is None or idx < earliest_tag):
+                            earliest_tag = idx
+                    if earliest_tag is not None:
+                        evts = _emit_text(pending_text[:earliest_tag]) if earliest_tag > 0 else []
+                        tool_buf_parts.append(pending_text[earliest_tag:])
+                        pending_text = ""
+                        capturing_tool = True
+                        return evts
+                    hold = _partial_tool_prefix_len(pending_text)
+                    safe_len = len(pending_text) - hold
+                    if safe_len > 0:
+                        emit = pending_text[:safe_len]
+                        pending_text = pending_text[safe_len:]
+                        return _emit_text(emit)
+                    return []
+
+                async for item in rt.stream_generation_async(
+                    be,
+                    disconnect_check=request.is_disconnected,
+                    keepalive_interval=_sse_keepalive_seconds() or None,
+                    keepalive_sentinel=_SSE_KEEPALIVE,
+                    session_id=session_id,
+                    prompt_tokens=prompt_tokens,
+                    max_tokens=parsed["max_tokens"],
+                    temperature=parsed["temperature"],
+                    top_p=parsed["top_p"],
+                    persist_after_turn=True,
+                    title=title,
+                    prefix_boundary_tokens=sys_prefix_boundary,
+                    prefix_boundaries=prefix_bounds,
+                ):
+                    if item is _SSE_KEEPALIVE:
+                        yield ": keep-alive\n\n"
+                        continue
+                    chunk, metrics = item
+                    if chunk:
+                        est_tokens += 1
+                        safe_chunk, hit_stop = stop_filter.push(chunk)
+                        if safe_chunk:
+                            for ev in _consume_seg(safe_chunk):
+                                yield ev
+                        if hit_stop:
+                            hit_stop_seq = True
+                            break
+                    if metrics is not None:
+                        final_metrics = metrics
+
+                tail = stop_filter.flush()
+                if tail:
+                    for ev in _consume_seg(tail):
+                        yield ev
+
+                parsed_tool_calls: list[dict[str, Any]] = []
+                if eff_tools and capturing_tool:
+                    raw_tool_str = "".join(tool_buf_parts)
+                    clean_rem, parsed_tool_calls = extract_tool_calls(raw_tool_str, allowed_tool_names)
+                    if parsed_tool_calls:
+                        if clean_rem:
+                            for ev in _emit_text(clean_rem):
+                                yield ev
+                    elif raw_tool_str:
+                        for ev in _emit_text(raw_tool_str):
+                            yield ev
+                elif pending_text:
+                    for ev in _emit_text(pending_text):
+                        yield ev
+
+                if text_block_open:
+                    yield format_sse_event(
+                        "content_block_stop",
+                        {"type": "content_block_stop", "index": block_index},
+                    )
+                    block_index += 1
+
+                for tb in openai_tool_calls_to_anthropic_blocks(parsed_tool_calls):
+                    yield format_sse_event(
+                        "content_block_start",
+                        {
+                            "type": "content_block_start",
+                            "index": block_index,
+                            "content_block": {
+                                "type": "tool_use",
+                                "id": tb["id"],
+                                "name": tb["name"],
+                                "input": {},
+                            },
+                        },
+                    )
+                    yield format_sse_event(
+                        "content_block_delta",
+                        {
+                            "type": "content_block_delta",
+                            "index": block_index,
+                            "delta": {
+                                "type": "input_json_delta",
+                                "partial_json": json.dumps(tb["input"], ensure_ascii=False),
+                            },
+                        },
+                    )
+                    yield format_sse_event(
+                        "content_block_stop",
+                        {"type": "content_block_stop", "index": block_index},
+                    )
+                    block_index += 1
+
+                full_text = "".join(emitted_text)
+                assistant_entry: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": full_text if (full_text or not parsed_tool_calls) else None,
+                }
+                if parsed_tool_calls:
+                    assistant_entry["tool_calls"] = parsed_tool_calls
+                rt.scheduler.index.replace_messages(session_id, list(msg_dicts) + [assistant_entry])
+
+                out_toks = final_metrics.decode_tokens if final_metrics else est_tokens
+                cached_toks = final_metrics.matched_tokens if final_metrics else 0
+                prefill_toks = final_metrics.prefill_tokens if final_metrics else 0
+                if final_metrics is not None:
+                    _record_metrics(final_metrics, endpoint="/v1/messages")
+
+                stop_reason = (
+                    "tool_use"
+                    if parsed_tool_calls
+                    else ("stop_sequence" if hit_stop_seq else "end_turn")
+                )
+                yield format_sse_event(
+                    "message_delta",
+                    {
+                        "type": "message_delta",
+                        "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                        "usage": {
+                            "output_tokens": out_toks,
+                            "cache_read_input_tokens": cached_toks,
+                            "cache_creation_input_tokens": prefill_toks,
+                        },
+                    },
+                )
+                yield format_sse_event("message_stop", {"type": "message_stop"})
+
+            return StreamingResponse(
+                _anthropic_stream(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "X-LKVF-Accelerator": active_accel,
+                },
+            )
+
+        res = await rt.run_generation_async(
+            be,
+            session_id=session_id,
+            prompt_tokens=prompt_tokens,
+            max_tokens=parsed["max_tokens"],
+            temperature=parsed["temperature"],
+            top_p=parsed["top_p"],
+            persist_after_turn=True,
+            title=title,
+            prefix_boundary_tokens=sys_prefix_boundary,
+            prefix_boundaries=prefix_bounds,
+        )
+        text, hit_stop = apply_stop_sequences(res.text, stops)
+        tool_calls: list[dict[str, Any]] = []
+        if eff_tools:
+            clean_text, tool_calls = extract_tool_calls(text, allowed_tool_names)
+            if tool_calls:
+                text = clean_text
+        assistant_msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": text if (text or not tool_calls) else None,
+        }
+        if tool_calls:
+            assistant_msg["tool_calls"] = tool_calls
+        rt.scheduler.index.replace_messages(session_id, list(msg_dicts) + [assistant_msg])
+        m = res.metrics
+        _record_metrics(m, endpoint="/v1/messages")
+        return JSONResponse(
+            content=build_anthropic_message(
+                msg_id=msg_id,
+                model=active_model,
+                text=text,
+                tool_calls=tool_calls,
+                input_tokens=m.total_prompt_tokens,
+                output_tokens=m.decode_tokens,
+                cached_tokens=m.matched_tokens,
+                prefill_tokens=m.prefill_tokens,
+                hit_stop_sequence=hit_stop,
+                hit_max_tokens=(m.decode_tokens >= parsed["max_tokens"]),
+                lkvf_meta=_build_lkvf_meta(m, active_accel=active_accel, include_bytes=True),
+            ),
+            headers={"X-LKVF-Accelerator": m.accelerator_mode or active_accel},
+        )
+
+    # -------------------- Google Gemini Native API (/v1beta/models/* — Gemini CLI & GenAI SDK) --------------------
+    def _gemini_model_entry(active_model: str) -> dict[str, Any]:
+        return {
+            "name": f"models/{active_model}",
+            "baseModelId": active_model,
+            "version": "001",
+            "displayName": active_model,
+            "description": f"LocalKVFlash local model ({active_model})",
+            "inputTokenLimit": 131072,
+            "outputTokenLimit": 32768,
+            "supportedGenerationMethods": [
+                "generateContent",
+                "streamGenerateContent",
+                "countTokens",
+            ],
+        }
+
+    @app.get("/v1beta/models", dependencies=[Depends(_verify_auth)])
+    def gemini_list_models() -> dict[str, Any]:
+        models = [_gemini_model_entry(rt.model_name)] if rt.is_model_loaded else []
+        return {"models": models}
+
+    @app.get("/v1beta/models/{model_id:path}", dependencies=[Depends(_verify_auth)])
+    def gemini_get_model(model_id: str) -> dict[str, Any]:
+        if not rt.is_model_loaded:
+            raise HTTPException(status_code=404, detail="No model currently loaded")
+        return _gemini_model_entry(rt.model_name)
+
+    @app.post("/v1beta/models/{model_and_action:path}", dependencies=[Depends(_verify_auth)])
+    async def gemini_model_action(
+        model_and_action: str,
+        request: Request,
+        x_session_id: Optional[str] = Header(default=None),
+    ) -> Any:
+        """Handle Gemini `:generateContent`, `:streamGenerateContent`, and `:countTokens`."""
+        be = _require_ready()
+        if ":" not in model_and_action:
+            raise HTTPException(
+                status_code=404,
+                detail="Expected Gemini action suffix (:generateContent, :streamGenerateContent, :countTokens)",
+            )
+        _, action = model_and_action.rsplit(":", 1)
+        action = action.strip()
+        raw_body = await request.json()
+        parsed = parse_gemini_request(raw_body)
+        active_model = rt.model_name
+        msg_dicts = parsed["messages"]
+        stops = normalize_stop_sequences(parsed["stops"])
+        eff_msgs, eff_tools, allowed_tool_names = prepare_tools_for_prompt(
+            msg_dicts, parsed["tools"], parsed["tool_choice"]
+        )
+        prompt_tokens = _encode_messages_safe(
+            be, eff_msgs, add_generation_prompt=True, tools=eff_tools
+        )
+
+        if action == "countTokens":
+            return {"totalTokens": len(prompt_tokens)}
+
+        if action not in ("generateContent", "streamGenerateContent"):
+            raise HTTPException(status_code=404, detail=f"Unsupported Gemini action: {action}")
+
+        session_id = derive_auto_session_id(
+            msg_dicts,
+            explicit_session_id=parsed["session_hint"],
+            header_session_id=x_session_id,
+        )
+        title = _derive_title(msg_dicts)
+        prefix_bounds = _compute_prefix_boundaries(
+            be, eff_msgs, prompt_tokens, tools=eff_tools
+        )
+        sys_prefix_boundary = prefix_bounds[0] if prefix_bounds else 0
+        response_id = f"gem_{uuid.uuid4().hex[:16]}"
+        active_accel = str(rt.accelerator_info().get("mode", "none"))
+
+        if action == "streamGenerateContent":
+            use_sse = request.query_params.get("alt", "").strip().lower() == "sse"
+            force_tool_buffer = bool(
+                eff_tools
+                and (
+                    (isinstance(parsed["tool_choice"], str) and parsed["tool_choice"].strip().lower() == "required")
+                    or isinstance(parsed["tool_choice"], dict)
+                )
+            )
+
+            async def _gemini_stream():
+                emitted_text: list[str] = []
+                pending_text = ""
+                capturing_tool = force_tool_buffer
+                tool_buf_parts: list[str] = []
+                stop_filter = StopSequenceFilter(stops)
+                final_metrics: Optional[GenerationMetrics] = None
+                est_tokens = 0
+                emitted_json_chunks = 0
+
+                def _wrap_chunk(payload: dict[str, Any]) -> str:
+                    nonlocal emitted_json_chunks
+                    raw_js = json.dumps(payload, ensure_ascii=False)
+                    if use_sse:
+                        return f"data: {raw_js}\n\n"
+                    prefix = "[" if emitted_json_chunks == 0 else ","
+                    emitted_json_chunks += 1
+                    return f"{prefix}{raw_js}\n"
+
+                def _emit_text(seg: str) -> list[str]:
+                    if not seg:
+                        return []
+                    emitted_text.append(seg)
+                    chunk_obj = build_gemini_response(
+                        response_id=response_id,
+                        model=active_model,
+                        text=seg,
+                    )
+                    return [_wrap_chunk(chunk_obj)]
+
+                def _consume_seg(seg: str) -> list[str]:
+                    nonlocal pending_text, capturing_tool
+                    if not seg:
+                        return []
+                    if not eff_tools:
+                        return _emit_text(seg)
+                    if capturing_tool:
+                        tool_buf_parts.append(seg)
+                        return []
+                    pending_text += seg
+                    earliest_tag: Optional[int] = None
+                    for prefix in _TOOL_TAG_PREFIXES:
+                        idx = pending_text.find(prefix)
+                        if idx != -1 and (earliest_tag is None or idx < earliest_tag):
+                            earliest_tag = idx
+                    if earliest_tag is not None:
+                        evts = _emit_text(pending_text[:earliest_tag]) if earliest_tag > 0 else []
+                        tool_buf_parts.append(pending_text[earliest_tag:])
+                        pending_text = ""
+                        capturing_tool = True
+                        return evts
+                    hold = _partial_tool_prefix_len(pending_text)
+                    safe_len = len(pending_text) - hold
+                    if safe_len > 0:
+                        emit = pending_text[:safe_len]
+                        pending_text = pending_text[safe_len:]
+                        return _emit_text(emit)
+                    return []
+
+                async for item in rt.stream_generation_async(
+                    be,
+                    disconnect_check=request.is_disconnected,
+                    keepalive_interval=(_sse_keepalive_seconds() or None) if use_sse else None,
+                    keepalive_sentinel=_SSE_KEEPALIVE if use_sse else None,
+                    session_id=session_id,
+                    prompt_tokens=prompt_tokens,
+                    max_tokens=parsed["max_tokens"],
+                    temperature=parsed["temperature"],
+                    top_p=parsed["top_p"],
+                    persist_after_turn=True,
+                    title=title,
+                    prefix_boundary_tokens=sys_prefix_boundary,
+                    prefix_boundaries=prefix_bounds,
+                ):
+                    if item is _SSE_KEEPALIVE:
+                        yield ": keep-alive\n\n"
+                        continue
+                    chunk, metrics = item
+                    if chunk:
+                        est_tokens += 1
+                        safe_chunk, hit_stop = stop_filter.push(chunk)
+                        if safe_chunk:
+                            for ev in _consume_seg(safe_chunk):
+                                yield ev
+                        if hit_stop:
+                            break
+                    if metrics is not None:
+                        final_metrics = metrics
+
+                tail = stop_filter.flush()
+                if tail:
+                    for ev in _consume_seg(tail):
+                        yield ev
+
+                parsed_tool_calls: list[dict[str, Any]] = []
+                if eff_tools and capturing_tool:
+                    raw_tool_str = "".join(tool_buf_parts)
+                    clean_rem, parsed_tool_calls = extract_tool_calls(raw_tool_str, allowed_tool_names)
+                    if parsed_tool_calls:
+                        if clean_rem:
+                            for ev in _emit_text(clean_rem):
+                                yield ev
+                    elif raw_tool_str:
+                        for ev in _emit_text(raw_tool_str):
+                            yield ev
+                elif pending_text:
+                    for ev in _emit_text(pending_text):
+                        yield ev
+
+                full_text = "".join(emitted_text)
+                assistant_entry: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": full_text if (full_text or not parsed_tool_calls) else None,
+                }
+                if parsed_tool_calls:
+                    assistant_entry["tool_calls"] = parsed_tool_calls
+                rt.scheduler.index.replace_messages(session_id, list(msg_dicts) + [assistant_entry])
+
+                in_toks = final_metrics.total_prompt_tokens if final_metrics else len(prompt_tokens)
+                out_toks = final_metrics.decode_tokens if final_metrics else est_tokens
+                cached_toks = final_metrics.matched_tokens if final_metrics else 0
+                lkvf_m = None
+                if final_metrics is not None:
+                    _record_metrics(final_metrics, endpoint="/v1beta/models:streamGenerateContent")
+                    lkvf_m = _build_lkvf_meta(final_metrics, active_accel=active_accel)
+
+                finish_reason = "MAX_TOKENS" if (out_toks >= parsed["max_tokens"] and not parsed_tool_calls) else "STOP"
+                final_obj = build_gemini_response(
+                    response_id=response_id,
+                    model=active_model,
+                    text="",
+                    tool_calls=parsed_tool_calls,
+                    prompt_tokens=in_toks,
+                    output_tokens=out_toks,
+                    cached_tokens=cached_toks,
+                    finish_reason=finish_reason,
+                    lkvf_meta=lkvf_m,
+                )
+                yield _wrap_chunk(final_obj)
+                if not use_sse:
+                    yield "]\n"
+
+            return StreamingResponse(
+                _gemini_stream(),
+                media_type="text/event-stream" if use_sse else "application/json",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "X-LKVF-Accelerator": active_accel,
+                },
+            )
+
+        res = await rt.run_generation_async(
+            be,
+            session_id=session_id,
+            prompt_tokens=prompt_tokens,
+            max_tokens=parsed["max_tokens"],
+            temperature=parsed["temperature"],
+            top_p=parsed["top_p"],
+            persist_after_turn=True,
+            title=title,
+            prefix_boundary_tokens=sys_prefix_boundary,
+            prefix_boundaries=prefix_bounds,
+        )
+        text, _ = apply_stop_sequences(res.text, stops)
+        tool_calls: list[dict[str, Any]] = []
+        if eff_tools:
+            clean_text, tool_calls = extract_tool_calls(text, allowed_tool_names)
+            if tool_calls:
+                text = clean_text
+        assistant_msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": text if (text or not tool_calls) else None,
+        }
+        if tool_calls:
+            assistant_msg["tool_calls"] = tool_calls
+        rt.scheduler.index.replace_messages(session_id, list(msg_dicts) + [assistant_msg])
+        m = res.metrics
+        _record_metrics(m, endpoint="/v1beta/models:generateContent")
+        finish_reason = "MAX_TOKENS" if (m.decode_tokens >= parsed["max_tokens"] and not tool_calls) else "STOP"
+        return JSONResponse(
+            content=build_gemini_response(
+                response_id=response_id,
+                model=active_model,
+                text=text,
+                tool_calls=tool_calls,
+                prompt_tokens=m.total_prompt_tokens,
+                output_tokens=m.decode_tokens,
+                cached_tokens=m.matched_tokens,
+                finish_reason=finish_reason,
+                lkvf_meta=_build_lkvf_meta(m, active_accel=active_accel, include_bytes=True),
+            ),
+            headers={"X-LKVF-Accelerator": m.accelerator_mode or active_accel},
+        )
+
     @app.post("/v1/completions", dependencies=[Depends(_verify_auth)])
-    def text_completions(
+    async def text_completions(
         req: CompletionRequest,
+        request: Request,
         x_session_id: Optional[str] = Header(default=None),
     ) -> Any:
         """OpenAI legacy/FIM /v1/completions endpoint (used by IDE autocomplete & FIM clients)."""
@@ -820,11 +1844,14 @@ def create_app(
 
         if req.stream:
 
-            def _cmpl_stream():
+            async def _cmpl_stream():
                 stop_filter = StopSequenceFilter(stops)
                 final_metrics: Optional[GenerationMetrics] = None
-                for chunk, metrics in _stream_with_cancel(
+                async for item in rt.stream_generation_async(
                     be,
+                    disconnect_check=request.is_disconnected,
+                    keepalive_interval=_sse_keepalive_seconds() or None,
+                    keepalive_sentinel=_SSE_KEEPALIVE,
                     session_id=session_id,
                     prompt_tokens=prompt_tokens,
                     max_tokens=req.max_tokens,
@@ -832,6 +1859,10 @@ def create_app(
                     top_p=req.top_p,
                     persist_after_turn=True,
                 ):
+                    if item is _SSE_KEEPALIVE:
+                        yield ": keep-alive\n\n"
+                        continue
+                    chunk, metrics = item
                     if chunk:
                         safe_chunk, hit_stop = stop_filter.push(chunk)
                         if safe_chunk:
@@ -872,10 +1903,14 @@ def create_app(
             return StreamingResponse(
                 _cmpl_stream(),
                 media_type="text/event-stream",
-                headers={"X-LKVF-Accelerator": active_accel},
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "X-LKVF-Accelerator": active_accel,
+                },
             )
 
-        res = _generate_with_opts(
+        res = await rt.run_generation_async(
             be,
             session_id=session_id,
             prompt_tokens=prompt_tokens,
@@ -929,8 +1964,9 @@ def create_app(
         }
 
     @app.post("/api/chat", dependencies=[Depends(_verify_auth)])
-    def ollama_chat(
+    async def ollama_chat(
         req: OllamaChatRequest,
+        request: Request,
         x_session_id: Optional[str] = Header(default=None),
     ) -> Any:
         be = _require_ready()
@@ -946,10 +1982,11 @@ def create_app(
 
         if req.stream:
 
-            def _ndjson():
+            async def _ndjson():
                 reply_chunks: list[str] = []
-                for chunk, metrics in _stream_with_cancel(
+                async for chunk, metrics in rt.stream_generation_async(
                     be,
+                    disconnect_check=request.is_disconnected,
                     session_id=session_id,
                     prompt_tokens=prompt_tokens,
                     max_tokens=max_tokens,
@@ -990,7 +2027,8 @@ def create_app(
 
             return StreamingResponse(_ndjson(), media_type="application/x-ndjson")
 
-        res = be.generate(
+        res = await rt.run_generation_async(
+            be,
             session_id=session_id,
             prompt_tokens=prompt_tokens,
             max_tokens=max_tokens,
@@ -1013,7 +2051,7 @@ def create_app(
         }
 
     @app.post("/api/generate", dependencies=[Depends(_verify_auth)])
-    def ollama_generate(req: OllamaGenerateRequest) -> Any:
+    async def ollama_generate(req: OllamaGenerateRequest, request: Request) -> Any:
         be = _require_ready()
         active_model = rt.model_name
         prompt_tokens = be.encode_text(req.prompt)
@@ -1025,9 +2063,10 @@ def create_app(
 
         if req.stream:
 
-            def _ndjson():
-                for chunk, metrics in _stream_with_cancel(
+            async def _ndjson():
+                async for chunk, metrics in rt.stream_generation_async(
                     be,
+                    disconnect_check=request.is_disconnected,
                     session_id=session_id,
                     prompt_tokens=prompt_tokens,
                     max_tokens=max_tokens,
@@ -1062,7 +2101,8 @@ def create_app(
 
             return StreamingResponse(_ndjson(), media_type="application/x-ndjson")
 
-        res = be.generate(
+        res = await rt.run_generation_async(
+            be,
             session_id=session_id,
             prompt_tokens=prompt_tokens,
             max_tokens=max_tokens,
@@ -1097,6 +2137,7 @@ def create_app(
         snap["model"] = rt.model_name
         snap["accelerator_enabled"] = rt.accelerator_enabled
         snap["accelerator"] = rt.accelerator_info()
+        snap["engine"] = rt.executor.status()
         snap["active_gpu_memory_bytes"] = active_mem
         snap["ram_system_used_bytes"] = int(vm.used)
         snap["ram_system_available_bytes"] = int(vm.available)
@@ -1338,6 +2379,18 @@ def create_app(
             raise HTTPException(status_code=400, detail="lifecycle must be ephemeral | pin_only | persistent")
         set_config_key(config, "ssd.lifecycle", val)
         save_config(config)
+        # Keep .ephemeral.lock marker consistent with live lifecycle mode
+        marker = rt.scheduler._ephemeral_marker
+        if val == "ephemeral":
+            try:
+                marker.write_text(str(time.time()), encoding="utf-8")
+            except OSError:
+                pass
+        elif marker.exists():
+            try:
+                marker.unlink()
+            except OSError:
+                pass
         return {"lifecycle": config.ssd.lifecycle}
 
     @app.post("/lkvf/bench/quick", dependencies=[Depends(_verify_admin_guard)])

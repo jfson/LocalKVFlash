@@ -636,6 +636,62 @@ class TieredCacheScheduler:
                 count += 1
         return count
 
+    def evict_other_hot_sessions(
+        self, keep_session_id: Optional[str] = None, persist: bool = True
+    ) -> int:
+        """Flush and evict all hot RAM sessions except ``keep_session_id`` (P2 memory guard)."""
+        with self._lock:
+            sids = [sid for sid in self._hot_pool.keys() if sid != keep_session_id]
+        count = 0
+        for sid in sids:
+            if self.evict_hot_session(sid, persist=persist):
+                count += 1
+        return count
+
+    def prepare_for_prefill(
+        self,
+        session_id: str,
+        incoming_prefill_tokens: int,
+        *,
+        long_prefill_threshold: int = 2048,
+    ) -> dict[str, Any]:
+        """Proactively reclaim idle hot RAM before large prefills or under OS memory pressure (P2).
+
+        Prevents multi-session hot KV caches from pushing unified memory into macOS swap
+        when an Agent sends a 16K–64K prompt with large Metal temporary activations.
+        """
+        lvl = get_memory_pressure()
+        should_reclaim = (
+            (self.config.memory.evict_on_pressure and lvl != MemoryPressureLevel.NORMAL)
+            or incoming_prefill_tokens >= long_prefill_threshold
+        )
+        evicted = 0
+        if should_reclaim:
+            evicted = self.evict_other_hot_sessions(keep_session_id=session_id, persist=True)
+            if self._on_ram_evict is not None:
+                self._on_ram_evict()
+        return {
+            "pressure": lvl.value,
+            "evicted_sessions": evicted,
+            "reclaimed": should_reclaim,
+        }
+
+    def post_turn_pressure_guard(self, session_id: str, *, persisted: bool) -> int:
+        """After a turn completes under WARN/CRITICAL pressure, release RAM back to OS/Metal."""
+        if not self.config.memory.evict_on_pressure:
+            return 0
+        lvl = get_memory_pressure()
+        if lvl == MemoryPressureLevel.NORMAL:
+            return 0
+        evicted = self.evict_other_hot_sessions(keep_session_id=session_id, persist=True)
+        if lvl == MemoryPressureLevel.CRITICAL and persisted:
+            # Session is already safely persisted on SSD; release its Hot RAM too.
+            if self.evict_hot_session(session_id, persist=False):
+                evicted += 1
+        if self._on_ram_evict is not None:
+            self._on_ram_evict()
+        return evicted
+
     def _enforce_ssd_quota(self, incoming_bytes: int) -> int:
         """Ensure physical SSD usage never exceeds dynamic effective limit; auto-compacts if fragmented."""
         quota = self.resolve_quota()

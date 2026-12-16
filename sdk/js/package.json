@@ -1,6 +1,6 @@
 {
   "name": "localkvflash",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Run local LLMs on your Mac/PC at up to 130+ tok/s (rivaling commercial APIs) — expanding unified memory working sets beyond physical RAM with full OpenAI tool calling.",
   "license": "MIT",
   "type": "module",

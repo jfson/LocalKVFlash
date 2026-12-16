@@ -434,7 +434,7 @@ class RadixIndex:
                 WHERE session_id = ?
                   AND ckpt_id != ?
                   AND pinned = 0
-                  AND boundary_kind != 'system_prompt'
+                  AND boundary_kind NOT IN ('system_prompt', 'prefix_guard')
                 """,
                 (session_id, keep_ckpt_id),
             )

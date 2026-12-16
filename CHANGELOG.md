@@ -2,6 +2,27 @@
 
 All notable changes to **LocalKVFlash** are documented in this file.
 
+## [0.3.2] - 2026-12-16
+
+### Added
+- **Universal Coding Agent Compatibility (5-Protocol Stack)**:
+  - **OpenAI Responses API (`POST /v1/responses`)** for **Codex CLI** (`wire_api = "responses"`), supporting `instructions`, `input` items (`message` / `function_call` / `function_call_output`), flat function tools, `prompt_cache_key`, and full named SSE events (`response.created` → `response.output_text.delta` → `response.function_call_arguments.delta` → `response.completed`).
+  - **Anthropic Messages API (`POST /v1/messages` & `POST /v1/messages/count_tokens`)** for **Claude Code**, supporting `x-api-key` authentication, `system` arrays with `cache_control` breakpoints, `tools` (`input_schema`), `tool_use` / `tool_result` blocks, named SSE streaming, and `cache_read_input_tokens` reporting.
+  - **Google Gemini Native REST API (`GET /v1beta/models`, `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent?alt=sse`, `:countTokens`)** for **Gemini CLI & Google GenAI SDK**, supporting `x-goog-api-key` / `?key=` auth, `functionDeclarations` (with uppercase JSON Schema type normalization), `functionCall` / `functionResponse` multi-turn loops, and `cachedContentTokenCount`.
+  - **WorkBuddy & Cursor Enhancements**: Added `GET /v1/models/{model_id}`, `developer` role normalization, `prompt_cache_key` & `X-Conversation-Id` / `X-Codex-Session-Id` routing, extra-field tolerance (`ConfigDict(extra="allow")`), initial streaming `role: "assistant"` delta, and `usage.prompt_tokens_details.cached_tokens`.
+- **P0 Dedicated Single-Thread GPU Engine (`core/engine_worker.py`) & SSE Keep-Alive**:
+  - Pinned all MLX/GPU lifecycle and streaming operations onto a single dedicated `lkvf-gpu-engine` OS thread bridged via `asyncio.Queue` with per-request cancellation sets and ASGI `request.is_disconnected()` abort propagation.
+  - Added standard W3C SSE `: keep-alive\n\n` heartbeats every 5 seconds during long 32K–64K prefills across all 5 SSE protocols to eliminate client idle read timeouts.
+- **P1 Multi-Boundary + Periodic `prefix_guard` Hybrid Checkpointing**:
+  - Saves semantic boundaries (`system+tools`, static `<system-reminder>` user context, Anthropic `cache_control`, multi-turn history) plus periodic 4K-aligned `prefix_guard` checkpoints (`state_guard_interval = 4096`, preserved across turn-end GC) so hybrid SSM/DeltaNet models (Qwen4 / Gemma4) achieve ~88%+ SSD KV cache hit rates even when Agent prompts diverge mid-system or inject volatile `<current_time>` reminders.
+- **P2 Proactive Memory Pressure & Long-Context Prefill Guard**:
+  - Added `prepare_for_prefill()` (evicts idle hot sessions to SSD + clears Metal cache before large prefills or under `WARN`/`CRITICAL` pressure), adaptive prefill chunking (`256`), periodic Metal pool clearing every 4K tokens, and `post_turn_pressure_guard()`.
+
+### Fixed
+- **Eliminated `RuntimeError: There is no Stream(gpu, N) in current thread.`** under concurrent streaming Agent workloads + WebUI `/lkvf/status` polling.
+- **Qwen4 / Jinja2 Multi-Turn `tool_calls` Rendering (`tool_parser.py`, `mlx_backend.py`, `llama_cpp_backend.py`)**: Automatically decodes OpenAI JSON-string `tool_calls[].function.arguments` into Python `dict` objects before calling `apply_chat_template()`, fixing `TemplateError: Unexpected argument types. Expected dict.` on multi-turn Agent tool loops.
+- **`.ephemeral.lock` Sync**: Switching `ssd.lifecycle` via `POST /lkvf/config/lifecycle` now cleanly removes/creates `.ephemeral.lock` so persistent SSD caches survive restarts intact.
+
 ## [0.3.1] - 2026-12-15
 
 ### Added

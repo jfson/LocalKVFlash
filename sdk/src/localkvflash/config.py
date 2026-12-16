@@ -95,7 +95,7 @@ class SSDConfig:
     kv_quantization: str = "auto"  # auto | native_q8 | int8 | none
     block_tokens: int = 256
     state_checkpoint_policy: str = "semantic"  # semantic | periodic
-    state_guard_interval: int = 16384
+    state_guard_interval: int = 4096
     slab_size_mb: int = 256
     direct_io: bool = True
     io_workers: int = 4

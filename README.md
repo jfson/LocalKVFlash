@@ -9,7 +9,7 @@
 Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD space as instant memory headroom so 16GB/24GB laptops smoothly run big open-source models while your browser, editor, and daily apps stay fast — and frees 100% of that space the moment you close it.
 
 <p>
-  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.3.1-111111?style=flat-square" alt="Release v0.3.1"></a>
+  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.3.2-111111?style=flat-square" alt="Release v0.3.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20(MLX)%20%7C%20Windows%20%7C%20Linux-111111?style=flat-square" alt="Platforms">
   <img src="https://img.shields.io/badge/weight%20drift-0.000000-111111?style=flat-square" alt="0 Weight Drift">
@@ -153,9 +153,9 @@ Auto-probed per model across **Qwen, DeepSeek, MiniMax, GLM, Gemma, Llama** (100
 
 | Version | Platform | Artifact | Install |
 | :--- | :--- | :--- | :--- |
-| **v0.3.1** | **macOS Apple Silicon** | [`LocalKVFlash-0.3.1-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | Drag to `/Applications` |
-| **v0.3.1** | **Windows 10 / 11** | [`LocalKVFlash-0.3.1-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | Run `launch_localkvflash.ps1` |
-| **v0.3.1** | **Linux x64 / arm64** | [`LocalKVFlash-0.3.1-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | Run `./install_linux.sh` |
-| **v0.3.1** | **Python SDK & npm CLI** | [`localkvflash-0.3.1` (`.whl` / `.tgz`)](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.1) | `npx localkvflash` / `pip install` |
+| **v0.3.2** | **macOS Apple Silicon** | [`LocalKVFlash-0.3.2-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.2) | Drag to `/Applications` |
+| **v0.3.2** | **Windows 10 / 11** | [`LocalKVFlash-0.3.2-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.2) | Run `launch_localkvflash.ps1` |
+| **v0.3.2** | **Linux x64 / arm64** | [`LocalKVFlash-0.3.2-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.2) | Run `./install_linux.sh` |
+| **v0.3.2** | **Python SDK & npm CLI** | [`localkvflash-0.3.2` (`.whl` / `.tgz`)](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.2) | `npx localkvflash` / `pip install` |
 
 MIT © [Jfson Sun](https://github.com/jfson)

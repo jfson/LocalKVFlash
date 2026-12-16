@@ -14,7 +14,7 @@ test("LocalKVFlashClient covers status, toggleAccelerator, clearEvents, and chat
 
     res.setHeader("Content-Type", "application/json");
     if (req.url === "/lkvf/status") {
-      res.end(JSON.stringify({ version: "0.3.1", accelerator_enabled: accelEnabled }));
+      res.end(JSON.stringify({ version: "0.3.2", accelerator_enabled: accelEnabled }));
       return;
     }
     if (req.url === "/lkvf/accelerator/toggle" && req.method === "POST") {

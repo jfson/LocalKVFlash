@@ -513,7 +513,9 @@ class MLXBackend(CacheBackend):
     ) -> list[int]:
         if self.tokenizer is None:
             raise RuntimeError("Model not loaded yet")
-        msg_list = [dict(m) for m in messages]
+        from localkvflash.server.tool_parser import normalize_messages_for_chat_template
+
+        msg_list = normalize_messages_for_chat_template(messages)
         if hasattr(self.tokenizer, "apply_chat_template") and getattr(
             self.tokenizer, "chat_template", None
         ):
@@ -656,6 +658,7 @@ class MLXBackend(CacheBackend):
         persist_async: bool = False,
         cancel_event: Optional[threading.Event] = None,
         prefix_boundary_tokens: int = 0,
+        prefix_boundaries: Optional[Sequence[int]] = None,
     ) -> Iterator[tuple[str, Optional[GenerationMetrics]]]:
         """Restore prefix from RAM/SSD, chunked-prefill delta, accelerated decode, and persist turn."""
         if self.model is None:
@@ -678,6 +681,14 @@ class MLXBackend(CacheBackend):
             assert prompt_cache is not None
             matched = res.matched_tokens
             remaining = tokens[matched:]
+
+            # P2: Proactive OS memory pressure & long-context prefill guard.
+            # Evicts idle hot sessions to SSD & clears Metal cache before huge prefills.
+            prefill_guard = self.scheduler.prepare_for_prefill(
+                session_id=session_id,
+                incoming_prefill_tokens=len(remaining),
+            )
+            under_pressure = prefill_guard.get("pressure", "NORMAL") != "NORMAL"
 
             use_drafter = (
                 isinstance(self.accelerator, Drafter)
@@ -723,15 +734,45 @@ class MLXBackend(CacheBackend):
             tapped_hidden: Optional[dict[int, mx.array]] = None
             prefill_count = 0
 
-            # Shared Agent `system + tools` boundary checkpointing:
-            # If a clean system+tools prefix exists inside `remaining` (>= 128 tok),
-            # pause chunked prefill exactly at `prefix_boundary_tokens` and persist a
-            # reusable `system_prompt` checkpoint so future sessions skip re-prefilling it!
-            save_sys_boundary = (
-                persist_after_turn
-                and 128 <= prefix_boundary_tokens < len(tokens)
-                and matched < prefix_boundary_tokens
-            )
+            # P1: Multi-level semantic + periodic state guard checkpoint plan.
+            # For hybrid SSM/DeltaNet/SWA models (e.g. Qwen4, Gemma4), if an Agent's
+            # 30K prompt diverges at token 20K (e.g. dynamic workspace/timestamp),
+            # periodic `prefix_guard` checkpoints every `state_guard_interval` tokens
+            # ensure cross-session hits still recover 16K–20K+ tokens instead of 0!
+            is_hybrid_cache = self.scheduler.codecs.has_non_truncatable_layers(prompt_cache)
+            planned_cuts: list[tuple[int, str]] = []
+            if persist_after_turn and remaining:
+                semantic_set: set[int] = set()
+                if 128 <= prefix_boundary_tokens < len(tokens) and matched < prefix_boundary_tokens:
+                    semantic_set.add(int(prefix_boundary_tokens))
+                if prefix_boundaries:
+                    for b in prefix_boundaries:
+                        bi = int(b)
+                        if 128 <= bi < len(tokens) and matched < bi:
+                            semantic_set.add(bi)
+
+                guard_set: set[int] = set()
+                guard_interval = max(1024, int(self.config.ssd.state_guard_interval or 4096))
+                if is_hybrid_cache and len(remaining) >= guard_interval:
+                    # Align periodic guards to multiples of block_tokens (256)
+                    blk = max(64, int(self.config.ssd.block_tokens or 256))
+                    step_g = max(blk, (guard_interval // blk) * blk)
+                    pos = ((matched // step_g) + 1) * step_g
+                    while pos < len(tokens) - blk:
+                        # Skip guard if very close to an existing semantic boundary
+                        if all(abs(pos - sb) >= blk * 2 for sb in semantic_set):
+                            guard_set.add(pos)
+                        # Coarsen guard stride above 32K to cap checkpoint count
+                        pos += step_g if pos < 32768 else (step_g * 2)
+
+                for cut_tok in sorted(semantic_set | guard_set):
+                    kind = "system_prompt" if cut_tok in semantic_set else "prefix_guard"
+                    planned_cuts.append((cut_tok, kind))
+
+            # P2: Adaptive prefill chunk size & Metal cache release during long prefills
+            eff_prefill_step = self.prefill_step_size
+            if under_pressure or len(remaining) >= 8192:
+                eff_prefill_step = min(eff_prefill_step, 256)
 
             def _eval_prefill_span(
                 span_tokens: list[int],
@@ -740,7 +781,8 @@ class MLXBackend(CacheBackend):
                 nonlocal logits
                 cap_h: Optional[dict[int, mx.array]] = None
                 cnt = 0
-                step = self.prefill_step_size
+                step = eff_prefill_step
+                since_clear = 0
                 for off in range(0, len(span_tokens), step):
                     if cancel_event is not None and cancel_event.is_set():
                         break
@@ -761,6 +803,11 @@ class MLXBackend(CacheBackend):
                         logits = self.model(x, cache=prompt_cache)
                         mx.eval(logits)
                     cnt += len(chunk)
+                    since_clear += len(chunk)
+                    # Periodically release Metal allocator pool on long prefills to avoid swap spikes
+                    if (under_pressure or len(remaining) >= 4096) and since_clear >= 4096:
+                        self.clear_device_cache()
+                        since_clear = 0
                 return logits, cap_h, cnt
 
             if use_std_draft:
@@ -793,36 +840,52 @@ class MLXBackend(CacheBackend):
                         yield delta, None
                 dec_sec = time.perf_counter() - t_dec0
             else:
+                cancelled_mid_prefill = False
                 if remaining:
-                    if save_sys_boundary:
-                        sys_delta = tokens[matched:prefix_boundary_tokens]
-                        user_delta = tokens[prefix_boundary_tokens:]
-                        if sys_delta:
-                            logits, _, c1 = _eval_prefill_span(sys_delta, capture_final_hidden=False)
-                            prefill_count += c1
-                            if cancel_event is None or not cancel_event.is_set():
+                    if planned_cuts:
+                        cursor = matched
+                        for cut_tok, cut_kind in planned_cuts:
+                            if cancel_event is not None and cancel_event.is_set():
+                                cancelled_mid_prefill = True
+                                break
+                            span = tokens[cursor:cut_tok]
+                            if not span:
+                                continue
+                            logits, _, c_seg = _eval_prefill_span(span, capture_final_hidden=False)
+                            prefill_count += c_seg
+                            cursor += c_seg
+                            if cancel_event is not None and cancel_event.is_set():
+                                cancelled_mid_prefill = True
+                                break
+                            if cursor == cut_tok:
                                 self.scheduler.register_hot_session(
                                     session_id=session_id,
                                     model_fp=self._fingerprint,
-                                    token_ids=tokens[:prefix_boundary_tokens],
+                                    token_ids=tokens[:cursor],
                                     prompt_cache=prompt_cache,
-                                    title=title or "system_prefix",
+                                    title=title or cut_kind,
                                 )
                                 self.scheduler.persist_session(
                                     session_id,
-                                    boundary_kind="system_prompt",
+                                    boundary_kind=cut_kind,
                                     gc_old_checkpoints=False,
                                 )
-                        if user_delta and (cancel_event is None or not cancel_event.is_set()):
-                            logits, tapped_hidden, c2 = _eval_prefill_span(
-                                user_delta, capture_final_hidden=True
+                        if not cancelled_mid_prefill and cursor < len(tokens):
+                            tail_span = tokens[cursor:]
+                            logits, tapped_hidden, c_tail = _eval_prefill_span(
+                                tail_span, capture_final_hidden=True
                             )
-                            prefill_count += c2
+                            prefill_count += c_tail
+                            cursor += c_tail
+                            if cancel_event is not None and cancel_event.is_set() and cursor < len(tokens):
+                                cancelled_mid_prefill = True
                     else:
                         logits, tapped_hidden, c1 = _eval_prefill_span(
                             remaining, capture_final_hidden=True
                         )
                         prefill_count += c1
+                        if cancel_event is not None and cancel_event.is_set() and (matched + prefill_count) < len(tokens):
+                            cancelled_mid_prefill = True
                 else:
                     all_trimmable = all(
                         getattr(lc, "is_trimmable", lambda: False)() for lc in prompt_cache
@@ -846,8 +909,9 @@ class MLXBackend(CacheBackend):
                 # strips <think> blocks on Turn 2 still hit 100% of the shared prompt from SSD!
                 if (
                     persist_after_turn
+                    and not cancelled_mid_prefill
                     and prefill_count >= 1024
-                    and self.scheduler.codecs.has_non_truncatable_layers(prompt_cache)
+                    and is_hybrid_cache
                 ):
                     self.scheduler.register_hot_session(
                         session_id=session_id,
@@ -865,7 +929,8 @@ class MLXBackend(CacheBackend):
                 if cancel_event is not None and cancel_event.is_set():
                     dec_sec = 0.0
                     generated = []
-                    full_tokens = list(tokens)
+                    prefilled_len = matched + prefill_count
+                    full_tokens = list(tokens[:prefilled_len])
                     ttft = time.perf_counter() - t_start
                 else:
                     assert logits is not None
@@ -934,18 +999,30 @@ class MLXBackend(CacheBackend):
             # Decode TPS excludes the first token already produced by prefill
             decode_tps = (max(0, decode_count - 1) / dec_sec) if (dec_sec > 0 and decode_count > 1) else 0.0
 
-            self.scheduler.register_hot_session(
-                session_id=session_id,
-                model_fp=self._fingerprint,
-                token_ids=full_tokens,
-                prompt_cache=prompt_cache,
-                title=title,
-            )
-            if persist_after_turn:
-                if persist_async:
-                    self.scheduler.persist_session_async(session_id, boundary_kind="turn_end")
-                else:
-                    self.scheduler.persist_session(session_id, boundary_kind="turn_end")
+            persisted_ok = False
+            if full_tokens:
+                self.scheduler.register_hot_session(
+                    session_id=session_id,
+                    model_fp=self._fingerprint,
+                    token_ids=full_tokens,
+                    prompt_cache=prompt_cache,
+                    title=title,
+                )
+                if persist_after_turn:
+                    partial_cancel = len(full_tokens) < len(tokens)
+                    b_kind = "prefix_guard" if partial_cancel else "turn_end"
+                    if persist_async and not partial_cancel:
+                        self.scheduler.persist_session_async(session_id, boundary_kind=b_kind)
+                        persisted_ok = False
+                    else:
+                        self.scheduler.persist_session(
+                            session_id,
+                            boundary_kind=b_kind,
+                            gc_old_checkpoints=not partial_cancel,
+                        )
+                        persisted_ok = True
+                # P2: Release RAM back to OS/Metal if system is under WARN/CRITICAL pressure
+                self.scheduler.post_turn_pressure_guard(session_id, persisted=persisted_ok)
 
             accel_status = self.accelerator_info()
             turn_avg_step = float(accel_status.get("avg_tokens_per_step") or 1.0)
@@ -1016,6 +1093,8 @@ class MLXBackend(CacheBackend):
         persist_after_turn: bool = True,
         title: str = "",
         prefix_boundary_tokens: int = 0,
+        prefix_boundaries: Optional[Sequence[int]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> GenerationResult:
         chunks: list[str] = []
         final_metrics: Optional[GenerationMetrics] = None
@@ -1028,6 +1107,8 @@ class MLXBackend(CacheBackend):
             persist_after_turn=persist_after_turn,
             title=title,
             prefix_boundary_tokens=prefix_boundary_tokens,
+            prefix_boundaries=prefix_boundaries,
+            cancel_event=cancel_event,
         ):
             if delta:
                 chunks.append(delta)
