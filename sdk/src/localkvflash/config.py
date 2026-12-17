@@ -75,9 +75,9 @@ class MemoryConfig:
     prefer_native_kv_quant: bool = True
     keep_indexer_in_ram: bool = True
     evict_on_pressure: bool = True
-    offload_cold_tables: bool = True    # Phase 2A: Stream huge sparse tables (e.g. Qwen4 12GB PLE) from SSD
-    cold_table_cache_rows: int = 262144 # ~20 MiB compact hot-row LRU cache in RAM
-    idle_ram_reclaim_seconds: int = 600 # Automatically release Hot RAM pool after N idle seconds (0=disable)
+    offload_cold_tables: bool | str = "auto"  # auto (RAM on 64-128GB+, offload on 16-48GB) | true | false
+    cold_table_cache_rows: int = 262144  # ~20 MiB compact hot-row LRU cache in RAM
+    idle_ram_reclaim_seconds: int = 600  # Automatically release Hot RAM pool after N idle seconds (0=disable)
 
 
 @dataclass
@@ -98,6 +98,7 @@ class SSDConfig:
     state_guard_interval: int = 4096
     slab_size_mb: int = 256
     direct_io: bool = True
+    cold_table_direct_io: bool | str = "auto"  # auto (page-cache on 64GB+ ample free RAM, F_NOCACHE on 16-48GB) | true | false
     io_workers: int = 4
 
 
@@ -410,8 +411,14 @@ def set_config_key(cfg: LFConfig, dotted_key: str, raw_value: str) -> Any:
         raise KeyError(f"Unknown config key: {dotted_key!r}")
 
     current = getattr(section, field_name)
-    if isinstance(current, bool):
-        val: Any = raw_value.strip().lower() in ("1", "true", "yes", "on")
+    if dotted_key in ("memory.offload_cold_tables", "ssd.cold_table_direct_io"):
+        low = str(raw_value).strip().lower()
+        if low == "auto":
+            val: Any = "auto"
+        else:
+            val = low in ("1", "true", "yes", "on")
+    elif isinstance(current, bool):
+        val = str(raw_value).strip().lower() in ("1", "true", "yes", "on")
     elif isinstance(current, int):
         val = int(raw_value)
     elif isinstance(current, float):

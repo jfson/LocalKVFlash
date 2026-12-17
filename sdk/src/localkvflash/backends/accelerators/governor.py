@@ -478,6 +478,9 @@ def tap_target_layers(
             if hyper_collapse_mode == "next_attn_hc_in":
                 if (idx - 1) in target_set:
                     captured[idx - 1] = x_attn
+            elif hyper_collapse_mode == "raw":
+                if idx in target_set:
+                    captured[idx] = h
             elif idx in target_set:
                 captured[idx] = _collapse_hyper_stream(h, inner, mode=hyper_collapse_mode)
         out = inner.hyper_connection_mixer(h)

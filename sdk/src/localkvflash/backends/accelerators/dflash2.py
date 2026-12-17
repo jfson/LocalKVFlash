@@ -36,10 +36,10 @@ from localkvflash.backends.accelerators.engine import (
     Drafter,
     DraftProposal,
     SpeculativeEngine,
-    _apply_top_p_probs,
     detect_draft_precision,
 )
 from localkvflash.backends.accelerators.governor import SpeculationGovernor
+from localkvflash.core.sampling import logits_to_probs_mx, probs_to_safe_logprobs_mx
 
 logger = logging.getLogger(__name__)
 
@@ -941,6 +941,8 @@ class DFlash2Accelerator(Drafter):
         max_k: int,
         temperature: float,
         top_p: float,
+        top_k: int = 0,
+        min_p: float = 0.0,
     ) -> DraftProposal:
         active_k = max(1, min(int(max_k), self.block_size - 1))
         anchor_arr = mx.array([[anchor_token]], dtype=mx.int32)
@@ -955,10 +957,16 @@ class DFlash2Accelerator(Drafter):
         unary_logits = session.lm_head_fn(draft_h_tail)  # [active_k, V]
 
         if temperature > 0.0:
-            # Sample from exact filtered draft distribution so engine executes 100% lossless
-            # vectorized Leviathan rejection sampling (far higher acceptance than naive equality!).
-            draft_probs = _apply_top_p_probs(unary_logits, temperature=temperature, top_p=top_p)
-            sampled_mx = mx.random.categorical(mx.log(draft_probs + 1e-12))
+            # Sample from exact filtered draft distribution (matching target temp/top_p/top_k/min_p)
+            # so engine executes 100% lossless vectorized Leviathan rejection sampling.
+            draft_probs = logits_to_probs_mx(
+                unary_logits,
+                temperature=temperature,
+                top_p=top_p,
+                top_k=top_k,
+                min_p=min_p,
+            )
+            sampled_mx = mx.random.categorical(probs_to_safe_logprobs_mx(draft_probs))
             mx.eval(sampled_mx, draft_probs)
             draft_tokens = [int(x) for x in sampled_mx.tolist()]
             return DraftProposal(tokens=draft_tokens, draft_probs=draft_probs)

@@ -2,6 +2,28 @@
 
 All notable changes to **LocalKVFlash** are documented in this file.
 
+## [0.3.3] - 2026-12-17
+
+### Added
+- **Hardware-Adaptive `ExecutionPlanner` (`core/execution_planner.py`)**:
+  - Automatically plans cold-table offloading (`memory.offload_cold_tables = "auto" | true | false`) and I/O strategy (`ssd.cold_table_direct_io = "auto" | true | false`) across **16 GB / 24 GB / 32 GB / 48 GB / 64 GB / 128 GB+** unified memory tiers.
+  - Selects pure RAM (`in_ram`) on 128 GB+ machines with ample headroom, OS page-cached streaming (`mmap_cached`) when free RAM comfortably exceeds the cold table size, and `F_NOCACHE` (`direct_io`) on 16–48 GB Macs to protect system responsiveness.
+  - Exposed live under `/health` → `architecture.execution_plan`.
+- **Universal Standalone MoE Native MTP Loader (`backends/accelerators/mtp_loader.py`)**:
+  - Model-agnostic loader that structurally discovers standalone MTP weights (`mtp.*`, `model.mtp.*`, `nextn_predict_layers.*`, `model.layers.{N+k}.eh_proj.*`) discarded by upstream `mlx-lm` ports and dynamically clones the target model's own `DecoderLayer` classes with zero model-name hardcoding.
+  - Supports both **Standard Single-Stream Concat MTP** (DeepSeek V3/V3.2, Qwen3-Next/3.5, GLM-4.7/5, MiMo) and **Hyper-Connection Multi-Stream MTP** (Qwen4 and future HC MoEs), achieving **1.77–2.00 tok/cycle (60–65% acceptance, +14% to +26% over vanilla)** on Qwen4-35B with zero extra download and automatic memory release when external DFlash2 drafts are attached.
+- **Single-Source-of-Truth `SamplingEngine` (`core/sampling.py`)**:
+  - Automatically inherits official model sampling defaults from `<model_dir>/generation_config.json` (e.g. Qwen4 `temperature=1.0, top_p=0.95, top_k=20`) when request parameters are omitted across all 5 API protocols, while honoring explicit request overrides (`temperature`, `top_p`, `top_k`, `min_p`).
+  - Exact sorted-rank `top_k` / `top_p` / `min_p` filtering with strict `0.0` probability / `-1e9` log-prob masking shared identically by vanilla decode and vectorized Leviathan speculative rejection sampling.
+- **Unified `ModelLoader` & `TokenizerAdapter` (`backends/model_loader.py`)**:
+  - Pre-flight & runtime dependency diagnostics with exact copy-pasteable `pip install -U` fixes for experimental `mlx-lm` architectures (`qwen4_exp`), borrowed `tiktoken.model` repos, and optional runtime packages (`xgrammar`).
+  - Unified chat-template discovery across `TokenizerWrapper`, inner `_tokenizer`, `chat_template.jinja`, and `tokenizer_config.json` to eliminate plain-text `user: / assistant:` fallback leaks on borrowed-`tiktoken` checkpoints.
+
+### Fixed
+- **Pure-RAM Qwen4 Loading (`offload_cold_tables = false`)**: Single-track `ngram_embedding.weight_scale` identity sanitization now runs identically for both offloaded and pure-RAM loading paths instead of crashing inside `mlx_lm`.
+- **Layer 1 GPU Sync Barrier Removed (`core/cold_table_store.py`)**: Replaced per-token Metal `mx.eval(rows)` inside `_SSDNgramWrapper` with bit-exact CPU NumPy `int64` n-gram hashing.
+- **Honest `accel bench` MTP Reporting (`cli.py`)**: Records `status: "unavailable_in_runtime"` when no live MTP module attaches instead of benchmarking vanilla as fake `1.00 tok/cycle` MTP.
+
 ## [0.3.2] - 2026-12-16
 
 ### Added

@@ -127,8 +127,10 @@ class ChatCompletionRequest(BaseModel):
     messages: list[ChatMessage]
     max_tokens: Optional[int] = Field(default=None, ge=1, le=32768)
     max_completion_tokens: Optional[int] = Field(default=None, ge=1, le=32768)
-    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    top_p: float = Field(default=0.95, gt=0.0, le=1.0)
+    temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    top_p: Optional[float] = Field(default=None, gt=0.0, le=1.0)
+    top_k: Optional[int] = Field(default=None, ge=0)
+    min_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stop: Optional[str | list[str]] = None
     tools: Optional[list[dict[str, Any]]] = None
     tool_choice: Optional[Any] = None
@@ -145,8 +147,10 @@ class CompletionRequest(BaseModel):
     model: str = "local"
     prompt: str | list[str]
     max_tokens: int = Field(default=256, ge=1, le=32768)
-    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    top_p: float = Field(default=0.95, gt=0.0, le=1.0)
+    temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    top_p: Optional[float] = Field(default=None, gt=0.0, le=1.0)
+    top_k: Optional[int] = Field(default=None, ge=0)
+    min_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stop: Optional[str | list[str]] = None
     stream: bool = False
     session_id: Optional[str] = None
@@ -685,6 +689,8 @@ def create_app(
                     max_tokens=eff_max_tokens,
                     temperature=req.temperature,
                     top_p=req.top_p,
+                    top_k=req.top_k,
+                    min_p=req.min_p,
                     persist_after_turn=True,
                     title=title,
                     prefix_boundary_tokens=sys_prefix_boundary,
@@ -792,6 +798,8 @@ def create_app(
             max_tokens=eff_max_tokens,
             temperature=req.temperature,
             top_p=req.top_p,
+            top_k=req.top_k,
+            min_p=req.min_p,
             persist_after_turn=True,
             title=title,
             prefix_boundary_tokens=sys_prefix_boundary,
@@ -1010,6 +1018,7 @@ def create_app(
                     max_tokens=parsed["max_tokens"],
                     temperature=parsed["temperature"],
                     top_p=parsed["top_p"],
+                    top_k=parsed.get("top_k"),
                     persist_after_turn=True,
                     title=title,
                     prefix_boundary_tokens=sys_prefix_boundary,
@@ -1178,6 +1187,7 @@ def create_app(
             max_tokens=parsed["max_tokens"],
             temperature=parsed["temperature"],
             top_p=parsed["top_p"],
+            top_k=parsed.get("top_k"),
             persist_after_turn=True,
             title=title,
             prefix_boundary_tokens=sys_prefix_boundary,
@@ -1375,6 +1385,7 @@ def create_app(
                     max_tokens=parsed["max_tokens"],
                     temperature=parsed["temperature"],
                     top_p=parsed["top_p"],
+                    top_k=parsed.get("top_k"),
                     persist_after_turn=True,
                     title=title,
                     prefix_boundary_tokens=sys_prefix_boundary,
@@ -1505,6 +1516,7 @@ def create_app(
             max_tokens=parsed["max_tokens"],
             temperature=parsed["temperature"],
             top_p=parsed["top_p"],
+            top_k=parsed.get("top_k"),
             persist_after_turn=True,
             title=title,
             prefix_boundary_tokens=sys_prefix_boundary,
@@ -1695,6 +1707,7 @@ def create_app(
                     max_tokens=parsed["max_tokens"],
                     temperature=parsed["temperature"],
                     top_p=parsed["top_p"],
+                    top_k=parsed.get("top_k"),
                     persist_after_turn=True,
                     title=title,
                     prefix_boundary_tokens=sys_prefix_boundary,
@@ -1785,6 +1798,7 @@ def create_app(
             max_tokens=parsed["max_tokens"],
             temperature=parsed["temperature"],
             top_p=parsed["top_p"],
+            top_k=parsed.get("top_k"),
             persist_after_turn=True,
             title=title,
             prefix_boundary_tokens=sys_prefix_boundary,

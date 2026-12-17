@@ -18,6 +18,7 @@ execution kernel, eliminating duplicated decode loops and guaranteeing:
 
 from __future__ import annotations
 
+import inspect
 import json
 import struct
 import threading
@@ -40,6 +41,7 @@ from localkvflash.backends.accelerators.governor import (
     tap_target_layers,
 )
 from localkvflash.core.kernel import BasePlugin
+from localkvflash.core.sampling import logits_to_probs_mx, probs_to_safe_logprobs_mx
 
 
 # ---------------------------------------------------------------------------
@@ -273,22 +275,21 @@ class Drafter(BasePlugin, ABC):
 # Vectorized Lossless Verification & Sampling (Zero Per-Position .item() Syncs)
 # ---------------------------------------------------------------------------
 
-def _apply_top_p_probs(logits: Any, temperature: float, top_p: float) -> Any:
-    """Compute filtered probability distribution ``[..., V]`` in float32 on GPU."""
-    scaled = logits.astype(mx.float32) / max(float(temperature), 1e-5)
-    probs = mx.softmax(scaled, axis=-1)
-    if 0.0 < top_p < 1.0:
-        sorted_idx = mx.argsort(-probs, axis=-1)
-        sorted_probs = mx.take_along_axis(probs, sorted_idx, axis=-1)
-        cum_probs = mx.cumsum(sorted_probs, axis=-1)
-        mask = (cum_probs - sorted_probs) <= top_p
-        filtered_sorted = mx.where(mask, sorted_probs, 0.0)
-        # Scatter back or compute threshold cutoff cleanly without scatter overhead:
-        # Minimum kept probability per row defines an exact O(V) threshold mask!
-        kept_min = mx.min(mx.where(mask, sorted_probs, 2.0), axis=-1, keepdims=True)
-        filtered = mx.where(probs >= kept_min, probs, 0.0)
-        probs = filtered / (mx.sum(filtered, axis=-1, keepdims=True) + 1e-12)
-    return probs
+def _apply_top_p_probs(
+    logits: Any,
+    temperature: float,
+    top_p: float,
+    top_k: int = 0,
+    min_p: float = 0.0,
+) -> Any:
+    """Delegate to single-source-of-truth ``core.sampling.logits_to_probs_mx``."""
+    return logits_to_probs_mx(
+        logits,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
+        min_p=min_p,
+    )
 
 
 def verify_and_accept_block(
@@ -297,6 +298,8 @@ def verify_and_accept_block(
     draft_tokens: list[int],
     temperature: float,
     top_p: float,
+    top_k: int = 0,
+    min_p: float = 0.0,
     draft_probs: Any | None = None,
 ) -> tuple[int, int]:
     """Verify ``draft_tokens`` against ``target_logits`` (shape ``[1, block_len, V]``).
@@ -306,7 +309,8 @@ def verify_and_accept_block(
     - ``temperature <= 0.0``: 100% greedy bit-exact via ONE ``mx.argmax().tolist()``.
     - ``temperature > 0.0`` + ``draft_probs``: mathematically exact vectorized
       Leviathan rejection sampling (``u < min(1, p_target(d) / p_draft(d))`` with
-      exact residual resampling ``norm(max(0, p_target - p_draft))`` on rejection).
+      exact residual resampling ``norm(max(0, p_target - p_draft))`` on rejection
+      and strict ``-1e9`` zero masking).
     - ``temperature > 0.0`` without ``draft_probs``: single batched vectorized
       categorical sample across all ``block_len`` positions (ONE ``.tolist()``).
     """
@@ -323,8 +327,14 @@ def verify_and_accept_block(
                 break
         return accepted, int(preds[accepted])
 
-    # Non-greedy lossless path: compute target probabilities once for whole block
-    p_target = _apply_top_p_probs(logits_2d, temperature=temperature, top_p=top_p)  # [block_len, V]
+    # Non-greedy lossless path: single unified distribution filter (temp + top_k + min_p + top_p)
+    p_target = logits_to_probs_mx(
+        logits_2d,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
+        min_p=min_p,
+    )  # [block_len, V]
 
     if draft_probs is not None and n_draft > 0:
         # Exact Leviathan Rejection Sampling — single GPU sync for all K decisions!
@@ -347,15 +357,14 @@ def verify_and_accept_block(
             # Exact residual distribution: norm(max(0, p_target[accepted] - p_draft[accepted]))
             residual = mx.maximum(p_target[accepted] - draft_probs[accepted].astype(mx.float32), 0.0)
             res_sum = mx.sum(residual)
-            # Safe fallback to p_target[accepted] if numerical sum is ~0
-            dist = mx.where(res_sum > 1e-9, residual / (res_sum + 1e-12), p_target[accepted])
-            bonus = int(mx.random.categorical(mx.log(dist + 1e-12)).item())
+            dist = mx.where(res_sum > 1e-9, residual / mx.maximum(res_sum, 1e-12), p_target[accepted])
+            bonus = int(mx.random.categorical(probs_to_safe_logprobs_mx(dist)).item())
         else:
-            bonus = int(mx.random.categorical(mx.log(p_target[n_draft] + 1e-12)).item())
+            bonus = int(mx.random.categorical(probs_to_safe_logprobs_mx(p_target[n_draft])).item())
         return accepted, bonus
 
     # Deterministic drafter (e.g. N-gram) at temp > 0: sample all positions in ONE vectorized op
-    sampled = mx.random.categorical(mx.log(p_target + 1e-12)).tolist()
+    sampled = mx.random.categorical(probs_to_safe_logprobs_mx(p_target)).tolist()
     accepted = 0
     for i in range(n_draft):
         if int(sampled[i]) == draft_tokens[i]:
@@ -386,6 +395,8 @@ class SpeculativeEngine:
         eos_token_ids: set[int],
         temperature: float = 0.0,
         top_p: float = 0.95,
+        top_k: int = 0,
+        min_p: float = 0.0,
         cancel_event: threading.Event | None = None,
     ) -> Iterator[int]:
         if max_tokens <= 0:
@@ -560,14 +571,19 @@ class SpeculativeEngine:
             if want_spec:
                 max_k = min(governor.current_draft_len, remaining)
                 t_d0 = time.perf_counter()
+                propose_kwargs: dict[str, Any] = {
+                    "anchor_token": current_token,
+                    "max_k": max_k,
+                    "temperature": temperature,
+                    "top_p": top_p,
+                }
+                propose_params = inspect.signature(drafter.propose).parameters
+                if "top_k" in propose_params:
+                    propose_kwargs["top_k"] = top_k
+                if "min_p" in propose_params:
+                    propose_kwargs["min_p"] = min_p
                 try:
-                    proposal = drafter.propose(
-                        session,
-                        anchor_token=current_token,
-                        max_k=max_k,
-                        temperature=temperature,
-                        top_p=top_p,
-                    )
+                    proposal = drafter.propose(session, **propose_kwargs)
                 except Exception:
                     proposal = DraftProposal(tokens=[])
                 if proposal.propose_seconds <= 0.0:
@@ -602,6 +618,8 @@ class SpeculativeEngine:
                     draft_tokens=draft_tokens,
                     temperature=temperature,
                     top_p=top_p,
+                    top_k=top_k,
+                    min_p=min_p,
                     draft_probs=proposal.draft_probs,
                 )
                 verify_sec = time.perf_counter() - t_v0

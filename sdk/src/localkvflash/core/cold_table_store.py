@@ -652,10 +652,10 @@ def install_cold_table_offloading(
         class _SSDNgramWrapper(nn.Module):
             def __init__(self, orig_emb: Any, tbl_store: ColdShardedTableStore, head_offsets: np.ndarray):
                 super().__init__()
-                self.ngram_size = orig_emb.ngram_size
-                self.heads_per_ngram = orig_emb.heads_per_ngram
-                self.ngram_heads = orig_emb.ngram_heads
-                self.eos_token_id = orig_emb.eos_token_id
+                self.ngram_size = int(orig_emb.ngram_size)
+                self.heads_per_ngram = int(orig_emb.heads_per_ngram)
+                self.ngram_heads = int(orig_emb.ngram_heads)
+                self.eos_token_id = int(orig_emb.eos_token_id)
                 self.head_vocab_sizes = orig_emb.head_vocab_sizes
                 self._mults = orig_emb._mults
                 self._sizes = orig_emb._sizes
@@ -663,31 +663,76 @@ def install_cold_table_offloading(
                 self._ngram_tokens_fn = orig_emb._ngram_tokens
                 self._store = tbl_store
                 self._head_offsets = head_offsets
+                # Pre-materialized CPU int64 hash parameters (avoids GPU mx.eval sync barrier in Layer 1!)
+                self._mults_np = np.asarray(orig_emb._mults, dtype=np.int64)
+                self._sizes_np = np.asarray(orig_emb._sizes, dtype=np.int64)
+
+            def _compute_rows_cpu(self, ids: mx.array, cache: Any | None) -> tuple[np.ndarray, int, int]:
+                """Bit-exact CPU NumPy n-gram hashing (eliminates Metal GPU sync flush inside Layer 1)."""
+                n, eos = self.ngram_size, self.eos_token_id
+                ids_np = np.asarray(ids, dtype=np.int64)
+                B, S = ids_np.shape
+                if cache is not None and cache[3] is not None:
+                    prev_np = np.asarray(cache[3], dtype=np.int64) ^ eos
+                else:
+                    prev_np = np.full((B, n - 1), eos, dtype=np.int64)
+                history_np = np.concatenate([prev_np, ids_np], axis=1)
+                if cache is not None:
+                    # Keep slot 3 bit-exact for SSD checkpointing & speculative rollback
+                    tail_xor = (history_np[:, -(n - 1) :] ^ eos).astype(np.int32)
+                    cache[3] = mx.array(tail_xor)
+
+                new = history_np.shape[1] - (n - 1)
+                tokens_np = [
+                    history_np[:, n - 1 :],
+                    history_np[:, n - 2 : n - 2 + new],
+                ]
+                for s in range(2, n):
+                    older = history_np[:, n - 1 - s : n - 1 - s + new]
+                    tokens_np.append(np.where(tokens_np[-1] == eos, eos, older))
+
+                mixed = tokens_np[0] * self._mults_np[0]
+                rows_list: list[np.ndarray] = []
+                for s in range(1, n):
+                    mixed = np.bitwise_xor(mixed, tokens_np[s] * self._mults_np[s])
+                    lo = (s - 1) * self.heads_per_ngram
+                    hi = lo + self.heads_per_ngram
+                    rows_list.append(mixed[..., None] % self._sizes_np[lo:hi])
+                rows_np = np.concatenate(rows_list, axis=-1)
+                return rows_np, B, S
 
             def __call__(self, ids: mx.array, cache: Any | None = None) -> mx.array:
-                from mlx_lm.models.qwen4_exp.layers import _keep_last
-
-                n, eos = self.ngram_size, self.eos_token_id
-                if cache is not None and cache[3] is not None:
-                    prev = cache[3] ^ eos
+                use_cpu_fastpath = (
+                    ids.ndim == 2
+                    and (cache is None or getattr(cache, "lengths", None) is None)
+                )
+                if use_cpu_fastpath:
+                    rows_np, B, S = self._compute_rows_cpu(ids, cache)
+                    H = rows_np.shape[-1]
                 else:
-                    prev = mx.full((ids.shape[0], n - 1), eos, ids.dtype)
-                history = mx.concatenate([prev, ids], axis=1)
-                if cache is not None:
-                    cache[3] = _keep_last(history, n=n - 1, lengths=cache.lengths) ^ eos
+                    from mlx_lm.models.qwen4_exp.layers import _keep_last
 
-                tokens = self._ngram_tokens_fn(history.astype(mx.int64))
-                mixed = tokens[0] * self._mults[0]
-                rows_list = []
-                for s in range(1, n):
-                    mixed = mx.bitwise_xor(mixed, tokens[s] * self._mults[s])
-                    lo = (s - 1) * self.heads_per_ngram
-                    rows_list.append(mixed[..., None] % self._sizes[lo : lo + self.heads_per_ngram])
-                rows = mx.concatenate(rows_list, axis=-1)
-                mx.eval(rows)
+                    n, eos = self.ngram_size, self.eos_token_id
+                    if cache is not None and cache[3] is not None:
+                        prev = cache[3] ^ eos
+                    else:
+                        prev = mx.full((ids.shape[0], n - 1), eos, ids.dtype)
+                    history = mx.concatenate([prev, ids], axis=1)
+                    if cache is not None:
+                        cache[3] = _keep_last(history, n=n - 1, lengths=cache.lengths) ^ eos
 
-                B, S, H = rows.shape
-                rows_np = np.asarray(rows, dtype=np.int64)
+                    tokens = self._ngram_tokens_fn(history.astype(mx.int64))
+                    mixed = tokens[0] * self._mults[0]
+                    rows_list = []
+                    for s in range(1, n):
+                        mixed = mx.bitwise_xor(mixed, tokens[s] * self._mults[s])
+                        lo = (s - 1) * self.heads_per_ngram
+                        rows_list.append(mixed[..., None] % self._sizes[lo : lo + self.heads_per_ngram])
+                    rows = mx.concatenate(rows_list, axis=-1)
+                    mx.eval(rows)
+                    B, S, H = rows.shape
+                    rows_np = np.asarray(rows, dtype=np.int64)
+
                 global_rows = rows_np + self._head_offsets.reshape(1, 1, H)
                 w_np, s_np, b_np, s_dt = self._store.fetch_rows_quantized(global_rows.reshape(-1))
 

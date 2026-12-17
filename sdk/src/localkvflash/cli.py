@@ -1012,6 +1012,23 @@ def cmd_accel_bench(
                     be.attach_draft_model(dpath)
                 elif k == "mtp":
                     be.attach_draft_model(None, enable_prompt_lookup=False)
+                    if be.accelerator_info().get("mode") != "mtp":
+                        results.append(
+                            {
+                                "kind": "mtp",
+                                "name": cand.get("name"),
+                                "path": None,
+                                "draft_precision": "unavailable",
+                                "mean_tps": 0.0,
+                                "status": "unavailable_in_runtime",
+                                "note": (
+                                    "Checkpoint contains mtp.* tensors, but the loaded mlx-lm model class "
+                                    "does not expose live MTP head modules."
+                                ),
+                                "workloads": {},
+                            }
+                        )
+                        continue
                 else:
                     be.accelerator = PromptLookupAccelerator()
                     be.draft_model_path = None

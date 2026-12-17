@@ -200,6 +200,17 @@ class RuntimeController:
             call_kwargs.pop("prefix_boundary_tokens", None)
         if "prefix_boundaries" not in sig.parameters:
             call_kwargs.pop("prefix_boundaries", None)
+        if "top_k" not in sig.parameters:
+            call_kwargs.pop("top_k", None)
+        if "min_p" not in sig.parameters:
+            call_kwargs.pop("min_p", None)
+        # Drop None sampling overrides for backends that expect concrete floats
+        if call_kwargs.get("temperature") is None and sig.parameters.get("temperature") is not None:
+            if sig.parameters["temperature"].default is not None:
+                call_kwargs.pop("temperature", None)
+        if call_kwargs.get("top_p") is None and sig.parameters.get("top_p") is not None:
+            if sig.parameters["top_p"].default is not None:
+                call_kwargs.pop("top_p", None)
         try:
             bound = functools.partial(be.stream_generate, **call_kwargs)
             async for item in self.executor.stream_async(
@@ -229,6 +240,16 @@ class RuntimeController:
             call_kwargs.pop("prefix_boundary_tokens", None)
         if "prefix_boundaries" not in sig.parameters:
             call_kwargs.pop("prefix_boundaries", None)
+        if "top_k" not in sig.parameters:
+            call_kwargs.pop("top_k", None)
+        if "min_p" not in sig.parameters:
+            call_kwargs.pop("min_p", None)
+        if call_kwargs.get("temperature") is None and sig.parameters.get("temperature") is not None:
+            if sig.parameters["temperature"].default is not None:
+                call_kwargs.pop("temperature", None)
+        if call_kwargs.get("top_p") is None and sig.parameters.get("top_p") is not None:
+            if sig.parameters["top_p"].default is not None:
+                call_kwargs.pop("top_p", None)
         try:
             bound = functools.partial(be.generate, **call_kwargs)
             return await self.executor.run_call_async(

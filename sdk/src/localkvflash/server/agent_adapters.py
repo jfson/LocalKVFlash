@@ -290,8 +290,9 @@ def parse_responses_request(body: dict[str, Any]) -> dict[str, Any]:
     tool_choice = _normalize_responses_tool_choice(body.get("tool_choice"))
     max_tokens = int(body.get("max_output_tokens") or body.get("max_tokens") or 2048)
     max_tokens = max(1, min(32768, max_tokens))
-    temperature = float(body.get("temperature") if body.get("temperature") is not None else 0.0)
-    top_p = float(body.get("top_p") if body.get("top_p") is not None else 0.95)
+    temperature = float(body["temperature"]) if body.get("temperature") is not None else None
+    top_p = float(body["top_p"]) if body.get("top_p") is not None else None
+    top_k = int(body["top_k"]) if body.get("top_k") is not None else None
     stream = bool(body.get("stream", False))
     prompt_cache_key = body.get("prompt_cache_key") or body.get("previous_response_id") or body.get("session_id")
 
@@ -302,6 +303,7 @@ def parse_responses_request(body: dict[str, Any]) -> dict[str, Any]:
         "max_tokens": max_tokens,
         "temperature": temperature,
         "top_p": top_p,
+        "top_k": top_k,
         "stream": stream,
         "prompt_cache_key": str(prompt_cache_key) if prompt_cache_key else None,
         "stops": body.get("stop"),
@@ -530,8 +532,9 @@ def parse_anthropic_request(body: dict[str, Any]) -> dict[str, Any]:
     tool_choice = _normalize_anthropic_tool_choice(body.get("tool_choice"))
     max_tokens = int(body.get("max_tokens") or 1024)
     max_tokens = max(1, min(32768, max_tokens))
-    temperature = float(body.get("temperature") if body.get("temperature") is not None else 0.0)
-    top_p = float(body.get("top_p") if body.get("top_p") is not None else 0.95)
+    temperature = float(body["temperature"]) if body.get("temperature") is not None else None
+    top_p = float(body["top_p"]) if body.get("top_p") is not None else None
+    top_k = int(body["top_k"]) if body.get("top_k") is not None else None
     stream = bool(body.get("stream", False))
     stops = body.get("stop_sequences")
     meta = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
@@ -544,6 +547,7 @@ def parse_anthropic_request(body: dict[str, Any]) -> dict[str, Any]:
         "max_tokens": max_tokens,
         "temperature": temperature,
         "top_p": top_p,
+        "top_k": top_k,
         "stream": stream,
         "stops": stops,
         "cache_breakpoint_indices": cache_breakpoint_indices,
@@ -818,9 +822,11 @@ def parse_gemini_request(body: dict[str, Any]) -> dict[str, Any]:
 
     raw_max = gen_cfg.get("maxOutputTokens") or gen_cfg.get("max_output_tokens") or 2048
     max_tokens = max(1, min(32768, int(raw_max)))
-    temperature = float(gen_cfg.get("temperature") if gen_cfg.get("temperature") is not None else 0.0)
+    temperature = float(gen_cfg["temperature"]) if gen_cfg.get("temperature") is not None else None
     top_p_raw = gen_cfg.get("topP") if gen_cfg.get("topP") is not None else gen_cfg.get("top_p")
-    top_p = float(top_p_raw if top_p_raw is not None else 0.95)
+    top_p = float(top_p_raw) if top_p_raw is not None else None
+    top_k_raw = gen_cfg.get("topK") if gen_cfg.get("topK") is not None else gen_cfg.get("top_k")
+    top_k = int(top_k_raw) if top_k_raw is not None else None
     stops = gen_cfg.get("stopSequences") or gen_cfg.get("stop_sequences")
     tools = _normalize_gemini_tools(body.get("tools"))
     tool_choice = _normalize_gemini_tool_choice(body.get("toolConfig") or body.get("tool_config"))
@@ -833,6 +839,7 @@ def parse_gemini_request(body: dict[str, Any]) -> dict[str, Any]:
         "max_tokens": max_tokens,
         "temperature": temperature,
         "top_p": top_p,
+        "top_k": top_k,
         "stops": stops,
         "session_hint": str(session_hint) if session_hint else None,
     }

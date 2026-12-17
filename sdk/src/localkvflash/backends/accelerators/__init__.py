@@ -58,6 +58,14 @@ from localkvflash.backends.accelerators.mtp import (
     NativeMTPAccelerator,
     find_native_mtp_modules,
 )
+from localkvflash.backends.accelerators.mtp_loader import (
+    HyperConnectionMTPHead,
+    StandaloneMTPSpec,
+    StandardConcatMTPHead,
+    detect_standalone_mtp_spec,
+    has_standalone_mtp_weights,
+    load_standalone_mtp_heads,
+)
 from localkvflash.backends.accelerators.prompt_lookup import (
     NGramMatcher,
     PromptLookupAccelerator,
@@ -97,6 +105,7 @@ def load_accelerator(
     *,
     target_model: Any = None,
     target_model_path: str | Path | None = None,
+    model_config: dict[str, Any] | None = None,
     num_draft_tokens: int = 3,
     dflash_block_size: int | None = None,
     enable_prompt_lookup: bool = True,
@@ -135,10 +144,14 @@ def load_accelerator(
                 exc,
             )
 
-    # 2. Automatic built-in MTP head on target model (0 extra VRAM / 0 download)
+    # 2. Automatic built-in MTP head on target model (0 extra download; universal standalone MTP loader)
     if auto_stack and target_model is not None:
         try:
-            mtp = NativeMTPAccelerator.try_attach(target_model)
+            mtp = NativeMTPAccelerator.try_attach(
+                target_model,
+                target_model_path=target_model_path,
+                model_config=model_config,
+            )
             if mtp is not None:
                 return mtp
         except Exception as exc:
@@ -163,24 +176,30 @@ __all__ = [
     "DraftPrecisionInfo",
     "DraftProposal",
     "Eagle3Accelerator",
+    "HyperConnectionMTPHead",
     "NGramMatcher",
     "NativeMTPAccelerator",
     "PromptLookupAccelerator",
     "SpeculationGovernor",
     "SpeculationStats",
     "SpeculativeEngine",
+    "StandaloneMTPSpec",
+    "StandardConcatMTPHead",
     "StandardDraftAccelerator",
     "async_decode_loop",
     "build_accelerator_plan",
     "detect_builtin_mtp",
     "detect_draft_kind",
     "detect_draft_precision",
+    "detect_standalone_mtp_spec",
     "find_native_mtp_modules",
+    "has_standalone_mtp_weights",
     "is_cache_speculation_safe",
     "is_dflash2_model_dir",
     "is_dflash_model_dir",
     "is_eagle3_model_dir",
     "load_accelerator",
+    "load_standalone_mtp_heads",
     "recommend_open_source_drafts",
     "rollback_caches",
     "snapshot_rotating_caches",

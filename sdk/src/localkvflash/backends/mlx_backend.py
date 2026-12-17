@@ -38,12 +38,21 @@ from localkvflash.backends.accelerators import (
     tap_target_layers,
 )
 from localkvflash.backends.base import CacheBackend, GenerationMetrics, GenerationResult
+from localkvflash.backends.model_loader import (
+    diagnose_model_dependencies,
+    encode_messages_with_template,
+    ensure_tokenizer_chat_template,
+    estimate_checkpoint_sizes,
+    format_missing_dependency_error,
+    needs_unified_selective_loader,
+    sanitize_extra_weight_scales,
+)
 from localkvflash.config import LFConfig
 from localkvflash.core.cold_table_store import (
     ColdTableHandle,
-    detect_offloadable_cold_tables,
     install_cold_table_offloading,
 )
+from localkvflash.core.execution_planner import ExecutionPlan, plan_model_execution
 from localkvflash.core.fingerprint import compute_model_fingerprint
 from localkvflash.core.model_compat import (
     ModelArchProfile,
@@ -52,32 +61,50 @@ from localkvflash.core.model_compat import (
     resolve_safe_kv_group_size,
 )
 from localkvflash.core.profiles import ModelProfile, collect_mlx_remappings, match_profile
+from localkvflash.core.sampling import (
+    SamplingParams,
+    load_model_default_sampling,
+    resolve_sampling_params,
+    sample_next_token_mx,
+)
 from localkvflash.core.scheduler import TieredCacheScheduler
 from localkvflash.core.self_probe import ProbeReport, run_mlx_self_probe
 
 
-def _sample_next_token_mx(logits: mx.array, temperature: float, top_p: float) -> mx.array:
-    """Return un-evaluated MLX scalar token array for ``mx.async_eval`` pipelining."""
-    last = logits[:, -1, :] if logits.ndim == 3 else logits
-    if temperature <= 0.0:
-        return mx.argmax(last, axis=-1)[0]
-    scaled = last.astype(mx.float32) / float(temperature)
-    probs = mx.softmax(scaled, axis=-1)
-    if 0.0 < top_p < 1.0:
-        sorted_idx = mx.argsort(-probs, axis=-1)
-        sorted_probs = mx.take_along_axis(probs, sorted_idx, axis=-1)
-        cum_probs = mx.cumsum(sorted_probs, axis=-1)
-        mask = cum_probs - sorted_probs <= top_p
-        filtered = mx.where(mask, sorted_probs, 0.0)
-        filtered = filtered / (mx.sum(filtered, axis=-1, keepdims=True) + 1e-12)
-        choice = mx.random.categorical(mx.log(filtered + 1e-12))[0]
-        return sorted_idx[0, choice]
-    return mx.random.categorical(mx.log(probs + 1e-12))[0]
+def _sample_next_token_mx(
+    logits: mx.array,
+    temperature: float,
+    top_p: float,
+    top_k: int = 0,
+    min_p: float = 0.0,
+) -> mx.array:
+    """Delegate to single-source-of-truth ``core.sampling.sample_next_token_mx``."""
+    return sample_next_token_mx(
+        logits,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
+        min_p=min_p,
+    )
 
 
-def _sample_next_token(logits: mx.array, temperature: float, top_p: float) -> int:
+def _sample_next_token(
+    logits: mx.array,
+    temperature: float,
+    top_p: float,
+    top_k: int = 0,
+    min_p: float = 0.0,
+) -> int:
     """Sample next token ID from last-step logits `(1, vocab)` or `(1, seq, vocab)`."""
-    return int(_sample_next_token_mx(logits, temperature=temperature, top_p=top_p).item())
+    return int(
+        sample_next_token_mx(
+            logits,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            min_p=min_p,
+        ).item()
+    )
 
 
 class MLXBackend(CacheBackend):
@@ -115,6 +142,8 @@ class MLXBackend(CacheBackend):
         self.arch_profile: Optional[ModelArchProfile] = None
         self.active_profile: Optional[ModelProfile] = None
         self.probe_report: Optional[ProbeReport] = None
+        self.execution_plan: Optional[ExecutionPlan] = None
+        self.default_sampling: SamplingParams = SamplingParams()
         self._quantize_cache_list_indices: tuple[int, ...] = (0,)
         self.accelerator: Any = PromptLookupAccelerator()
         self.draft_model_path: Optional[Path] = None
@@ -136,16 +165,26 @@ class MLXBackend(CacheBackend):
                     None,
                     target_model=self.model,
                     target_model_path=self.model_path,
+                    model_config=self.model_config,
                     enable_prompt_lookup=enable_prompt_lookup,
                     auto_stack=auto_stack,
                 )
                 self.clear_device_cache()
                 return self.accelerator_info()
+            # Release lazily-loaded standalone Qwen4 MTP head before attaching an external draft (saves ~440 MB)
+            if self.model is not None and getattr(self.model, "_lkvf_standalone_mtp", False):
+                try:
+                    delattr(self.model, "mtp")
+                    delattr(self.model, "_lkvf_standalone_mtp")
+                except Exception:
+                    pass
+                self.clear_device_cache()
             p = Path(draft_path).expanduser().resolve()
             self.accelerator = load_accelerator(
                 p,
                 target_model=self.model,
                 target_model_path=self.model_path,
+                model_config=self.model_config,
                 num_draft_tokens=num_draft_tokens,
                 dflash_block_size=dflash_block_size,
                 enable_prompt_lookup=enable_prompt_lookup,
@@ -201,127 +240,148 @@ class MLXBackend(CacheBackend):
 
         root = Path(model_path).expanduser().resolve()
         self.model_path = root
-        index_file = root / "model.safetensors.index.json"
 
-        use_selective_loader = False
+        # Pre-flight dependency diagnostics (surfaces exact pip fix for qwen4_exp / tiktoken / xgrammar)
+        dep_diag = diagnose_model_dependencies(root)
+        if not dep_diag.ok:
+            raise RuntimeError(dep_diag.summary)
+
+        index_file = root / "model.safetensors.index.json"
         weight_map: dict[str, str] = {}
         if index_file.exists():
             idx_data = json.loads(index_file.read_text(encoding="utf-8"))
             weight_map = idx_data.get("weight_map", {})
-            unique_files = set(weight_map.values())
-            # Custom shard names (not matched by mlx-lm's `model*.safetensors` glob) require index loading
-            has_custom_shards = any(not fn.startswith("model") for fn in unique_files)
-            has_cold_tables = False
-            if self.config.memory.offload_cold_tables:
-                detected = detect_offloadable_cold_tables(root, weight_map)
-                has_cold_tables = bool(detected["sharded"] or detected["single_per_layer"])
-            use_selective_loader = has_custom_shards or has_cold_tables
 
-        if use_selective_loader:
-            cfg = load_config(root)
-            model_class, model_args_class = _get_classes(config=cfg)
-            model_args = model_args_class.from_dict(cfg)
-            model = model_class(model_args)
+        # Hardware-adaptive ExecutionPlanner (16 GB -> 128 GB+): decides pure-RAM vs page-cache vs F_NOCACHE
+        import psutil
 
-            # Phase 2A: Model-agnostic offloading of giant sparse lookup tables (>= 512 MiB) to SSD
-            offloaded_keys: set[str] = set()
-            if self.config.memory.offload_cold_tables:
-                self._cold_table_stores = install_cold_table_offloading(
-                    model=model,
-                    model_dir=root,
-                    weight_map=weight_map,
-                    quantization=cfg.get("quantization"),
-                    direct_io=self.config.ssd.direct_io,
-                    max_cached_rows=self.config.memory.cold_table_cache_rows,
-                )
-                for s in self._cold_table_stores:
-                    offloaded_keys.update(s.offloaded_keys)
+        vm = psutil.virtual_memory()
+        model_weight_bytes, cold_table_bytes, detected_cold = estimate_checkpoint_sizes(root, weight_map)
+        has_cold_tables = bool(detected_cold.get("sharded") or detected_cold.get("single_per_layer"))
+        exec_plan = plan_model_execution(
+            config=self.config,
+            total_ram_bytes=int(vm.total),
+            available_ram_bytes=int(vm.available),
+            model_weight_bytes=model_weight_bytes,
+            cold_table_bytes=cold_table_bytes,
+        )
+        self.execution_plan = exec_plan
+        use_selective_loader = needs_unified_selective_loader(
+            weight_map,
+            offload_cold_tables=exec_plan.offload_cold_tables,
+            has_cold_tables=has_cold_tables,
+        )
 
-            # Load only non-offloaded safetensors weights
-            needed_keys_by_file: dict[str, set[str]] = {}
-            for k, wf in weight_map.items():
-                if k in offloaded_keys:
-                    continue
-                needed_keys_by_file.setdefault(wf, set()).add(k)
+        try:
+            if use_selective_loader:
+                cfg = load_config(root)
+                model_class, model_args_class = _get_classes(config=cfg)
+                model_args = model_args_class.from_dict(cfg)
+                model = model_class(model_args)
 
-            weights: dict[str, mx.array] = {}
-            for wf in sorted(needed_keys_by_file):
-                loaded = mx.load(str(root / wf))
-                keep = needed_keys_by_file[wf]
-                if len(keep) == len(loaded):
-                    weights.update(loaded)
-                else:
-                    for k in keep:
-                        if k in loaded:
-                            weights[k] = loaded[k]
-                del loaded
+                # Phase 2A: Model-agnostic offloading of giant sparse lookup tables (>= 512 MiB) to SSD
+                offloaded_keys: set[str] = set()
+                if exec_plan.offload_cold_tables and has_cold_tables:
+                    self._cold_table_stores = install_cold_table_offloading(
+                        model=model,
+                        model_dir=root,
+                        weight_map=weight_map,
+                        quantization=cfg.get("quantization"),
+                        direct_io=exec_plan.cold_table_direct_io,
+                        max_cached_rows=self.config.memory.cold_table_cache_rows,
+                    )
+                    for s in self._cold_table_stores:
+                        offloaded_keys.update(s.offloaded_keys)
 
-            # Preserve mlx-lm VLM/language_model prefix folding detection (e.g. `.ngram_embedding.shards.` check)
-            dummy_fold_key: Optional[str] = None
-            if offloaded_keys:
-                sample_k = sorted(offloaded_keys)[0]
-                if sample_k.startswith(("language_model.", "model.language_model.")):
-                    dummy_fold_key = f"{sample_k}._lkvf_fold_marker"
-                    weights[dummy_fold_key] = mx.zeros((1,), dtype=mx.uint8)
+                # Load only non-offloaded safetensors weights
+                needed_keys_by_file: dict[str, set[str]] = {}
+                for k, wf in weight_map.items():
+                    if k in offloaded_keys:
+                        continue
+                    needed_keys_by_file.setdefault(wf, set()).add(k)
 
-            if hasattr(model, "sanitize"):
-                weights = model.sanitize(weights)
+                weights: dict[str, mx.array] = {}
+                for wf in sorted(needed_keys_by_file):
+                    loaded = mx.load(str(root / wf))
+                    keep = needed_keys_by_file[wf]
+                    if len(keep) == len(loaded):
+                        weights.update(loaded)
+                    else:
+                        for k in keep:
+                            if k in loaded:
+                                weights[k] = loaded[k]
+                    del loaded
 
-            if dummy_fold_key is not None:
-                weights.pop(dummy_fold_key, None)
-                if dummy_fold_key.startswith("language_model."):
-                    weights.pop(dummy_fold_key[len("language_model.") :], None)
-                elif dummy_fold_key.startswith("model.language_model."):
-                    weights.pop("model." + dummy_fold_key[len("model.language_model.") :], None)
+                # Preserve mlx-lm VLM/language_model prefix folding detection (e.g. `.ngram_embedding.shards.` check)
+                dummy_fold_key: Optional[str] = None
+                if offloaded_keys:
+                    sample_k = sorted(offloaded_keys)[0]
+                    if sample_k.startswith(("language_model.", "model.language_model.")):
+                        dummy_fold_key = f"{sample_k}._lkvf_fold_marker"
+                        weights[dummy_fold_key] = mx.zeros((1,), dtype=mx.uint8)
 
-            # Drop verified-identity (=1.0) ngram_embedding.weight_scale exported by some QAT checkpoints
-            for k in [k for k in weights if k.endswith("ngram_embedding.weight_scale")]:
-                val = weights[k]
-                mx.eval(val)
-                if float(mx.max(mx.abs(val - 1.0)).item()) < 1e-6:
-                    weights.pop(k)
+                if hasattr(model, "sanitize"):
+                    weights = model.sanitize(weights)
 
-            quantization = cfg.get("quantization")
-            if quantization is not None:
+                if dummy_fold_key is not None:
+                    weights.pop(dummy_fold_key, None)
+                    if dummy_fold_key.startswith("language_model."):
+                        weights.pop(dummy_fold_key[len("language_model.") :], None)
+                    elif dummy_fold_key.startswith("model.language_model."):
+                        weights.pop("model." + dummy_fold_key[len("model.language_model.") :], None)
 
-                def class_predicate(p: str, m: Any) -> Any:
-                    if p in quantization:
-                        return quantization[p]
-                    if f"language_model.{p}" in quantization:
-                        return quantization[f"language_model.{p}"]
-                    if not hasattr(m, "to_quantized"):
-                        return False
-                    if f"{p}.scales" not in weights:
-                        return False
-                    return infer_quant_config(p, m, weights)
+                # Single-track weight sanitization (runs identically for both pure-RAM and offloaded modes!)
+                sanitize_extra_weight_scales(weights)
 
-                nn.quantize(
-                    model,
-                    group_size=quantization["group_size"],
-                    bits=quantization["bits"],
-                    mode=quantization.get("mode", "affine"),
-                    class_predicate=class_predicate,
-                )
+                quantization = cfg.get("quantization")
+                if quantization is not None:
 
-            model.load_weights(list(weights.items()), strict=True)
-            del weights
-            mx.eval(model.parameters())
-            mx.clear_cache()
-            model.eval()
-            tokenizer = load_tokenizer(root, eos_token_ids=cfg.get("eos_token_id"))
-            self.model = model
-            self.tokenizer = tokenizer
-            self.model_config = cfg
-        else:
-            # Universal path: delegates directly to mlx_lm.utils.load_model supporting all 127+ models
-            # (Qwen, DeepSeek, Llama 3/4, Gemma 2/3/4, Mistral, GLM, Phi, MiniMax, Kimi, GPT-OSS, VLMs,
-            #  MXFP4/MXFP8/FP8/AWQ/GPTQ/NVFP4/BitNet checkpoints).
-            model, cfg = mlx_load_model(root, lazy=False)
-            mx.clear_cache()
-            tokenizer = load_tokenizer(root, eos_token_ids=cfg.get("eos_token_id"))
-            self.model = model
-            self.tokenizer = tokenizer
-            self.model_config = cfg
+                    def class_predicate(p: str, m: Any) -> Any:
+                        if p in quantization:
+                            return quantization[p]
+                        if f"language_model.{p}" in quantization:
+                            return quantization[f"language_model.{p}"]
+                        if not hasattr(m, "to_quantized"):
+                            return False
+                        if f"{p}.scales" not in weights:
+                            return False
+                        return infer_quant_config(p, m, weights)
+
+                    nn.quantize(
+                        model,
+                        group_size=quantization["group_size"],
+                        bits=quantization["bits"],
+                        mode=quantization.get("mode", "affine"),
+                        class_predicate=class_predicate,
+                    )
+
+                model.load_weights(list(weights.items()), strict=True)
+                del weights
+                mx.eval(model.parameters())
+                mx.clear_cache()
+                model.eval()
+                tokenizer = load_tokenizer(root, eos_token_ids=cfg.get("eos_token_id"))
+                ensure_tokenizer_chat_template(tokenizer, model_dir=root)
+                self.model = model
+                self.tokenizer = tokenizer
+                self.model_config = cfg
+            else:
+                # Universal path: delegates directly to mlx_lm.utils.load_model supporting all 127+ models
+                model, cfg = mlx_load_model(root, lazy=False)
+                mx.clear_cache()
+                tokenizer = load_tokenizer(root, eos_token_ids=cfg.get("eos_token_id"))
+                ensure_tokenizer_chat_template(tokenizer, model_dir=root)
+                self.model = model
+                self.tokenizer = tokenizer
+                self.model_config = cfg
+        except ImportError as exc:
+            friendly = format_missing_dependency_error(root, exc)
+            if friendly is not None:
+                raise friendly from exc
+            raise
+
+        # Inherit official model sampling defaults from generation_config.json (e.g. Qwen4 temp=1.0/top_k=20)
+        self.default_sampling = load_model_default_sampling(root)
 
         # Resolve EOS tokens (supports both top-level and VLM text_config)
         eos_sources = [
@@ -436,6 +496,7 @@ class MLXBackend(CacheBackend):
                 None,
                 target_model=self.model,
                 target_model_path=self.model_path,
+                model_config=self.model_config,
                 enable_prompt_lookup=True,
                 auto_stack=True,
             )
@@ -449,6 +510,9 @@ class MLXBackend(CacheBackend):
             info["profile"] = self.active_profile.name
         if self.probe_report is not None:
             info["self_probe"] = self.probe_report.to_dict()
+        if self.execution_plan is not None:
+            info["execution_plan"] = self.execution_plan.to_dict()
+        info["default_sampling"] = self.default_sampling.to_dict()
         return info
 
     def cold_table_summary(self) -> dict[str, Any]:
@@ -513,45 +577,14 @@ class MLXBackend(CacheBackend):
     ) -> list[int]:
         if self.tokenizer is None:
             raise RuntimeError("Model not loaded yet")
-        from localkvflash.server.tool_parser import normalize_messages_for_chat_template
-
-        msg_list = normalize_messages_for_chat_template(messages)
-        if hasattr(self.tokenizer, "apply_chat_template") and getattr(
-            self.tokenizer, "chat_template", None
-        ):
-            if tools:
-                try:
-                    ids = self.tokenizer.apply_chat_template(
-                        msg_list,
-                        tools=list(tools),
-                        tokenize=True,
-                        add_generation_prompt=add_generation_prompt,
-                    )
-                    if isinstance(ids, str):
-                        return list(self.tokenizer.encode(ids))
-                    return [int(x) for x in ids]
-                except Exception:
-                    # Fallback for chat templates that do not accept `tools=` directly
-                    from localkvflash.server.tool_parser import inject_tools_fallback_prompt
-
-                    msg_list = inject_tools_fallback_prompt(msg_list, tools)
-            ids = self.tokenizer.apply_chat_template(
-                msg_list,
-                tokenize=True,
-                add_generation_prompt=add_generation_prompt,
-            )
-            if isinstance(ids, str):
-                return list(self.tokenizer.encode(ids))
-            return [int(x) for x in ids]
-        # Plain text fallback
-        if tools:
-            from localkvflash.server.tool_parser import inject_tools_fallback_prompt
-
-            msg_list = inject_tools_fallback_prompt(msg_list, tools)
-        parts = [f"{m.get('role', 'user')}: {m.get('content', '')}" for m in msg_list]
-        if add_generation_prompt:
-            parts.append("assistant:")
-        return self.encode_text("\n".join(parts))
+        return encode_messages_with_template(
+            self.tokenizer,
+            messages,
+            add_generation_prompt=add_generation_prompt,
+            tools=tools,
+            model_dir=self.model_path,
+            encode_text_fn=self.encode_text,
+        )
 
     def encode_text(self, text: str) -> list[int]:
         if self.tokenizer is None:
@@ -651,8 +684,10 @@ class MLXBackend(CacheBackend):
         session_id: str,
         prompt_tokens: Sequence[int],
         max_tokens: int = 256,
-        temperature: float = 0.0,
-        top_p: float = 0.95,
+        temperature: Optional[float] = None,
+        top_p: Optional[float] = None,
+        top_k: Optional[int] = None,
+        min_p: Optional[float] = None,
         persist_after_turn: bool = True,
         title: str = "",
         persist_async: bool = False,
@@ -667,6 +702,18 @@ class MLXBackend(CacheBackend):
         tokens = [int(t) for t in prompt_tokens]
         if not tokens:
             raise ValueError("prompt_tokens must not be empty")
+
+        sp = resolve_sampling_params(
+            self.default_sampling,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            min_p=min_p,
+        )
+        eff_temp = sp.temperature
+        eff_top_p = sp.top_p
+        eff_top_k = sp.top_k
+        eff_min_p = sp.min_p
 
         with self.scheduler.inference_lock:
             self.scheduler.touch_activity()
@@ -708,7 +755,13 @@ class MLXBackend(CacheBackend):
             tap_ids = self.accelerator.tap_layer_ids(self.model) if use_drafter else []
             tap_opts = self.accelerator.tap_options() if use_drafter else {}
 
-            sample_mx = lambda lg: _sample_next_token_mx(lg, temperature=temperature, top_p=top_p)
+            sample_mx = lambda lg: sample_next_token_mx(
+                lg,
+                temperature=eff_temp,
+                top_p=eff_top_p,
+                top_k=eff_top_k,
+                min_p=eff_min_p,
+            )
 
             # Snapshot lifetime speculation counters so GenerationMetrics reports exact per-turn deltas
             _st_obj = getattr(self.accelerator, "stats", None)
@@ -953,8 +1006,10 @@ class MLXBackend(CacheBackend):
                             sample_fn=sample_mx,
                             max_tokens=max_tokens,
                             eos_token_ids=self._eos_token_ids,
-                            temperature=temperature,
-                            top_p=top_p,
+                            temperature=eff_temp,
+                            top_p=eff_top_p,
+                            top_k=eff_top_k,
+                            min_p=eff_min_p,
                             cancel_event=cancel_event,
                         )
                     else:
@@ -1088,8 +1143,10 @@ class MLXBackend(CacheBackend):
         session_id: str,
         prompt_tokens: Sequence[int],
         max_tokens: int = 256,
-        temperature: float = 0.0,
-        top_p: float = 0.95,
+        temperature: Optional[float] = None,
+        top_p: Optional[float] = None,
+        top_k: Optional[int] = None,
+        min_p: Optional[float] = None,
         persist_after_turn: bool = True,
         title: str = "",
         prefix_boundary_tokens: int = 0,
@@ -1104,6 +1161,8 @@ class MLXBackend(CacheBackend):
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
+            top_k=top_k,
+            min_p=min_p,
             persist_after_turn=persist_after_turn,
             title=title,
             prefix_boundary_tokens=prefix_boundary_tokens,

@@ -29,12 +29,12 @@ from localkvflash.backends.accelerators.engine import (
     Drafter,
     DraftProposal,
     SpeculativeEngine,
-    _apply_top_p_probs,
 )
 from localkvflash.backends.accelerators.governor import (
     SpeculationGovernor,
     is_cache_speculation_safe,
 )
+from localkvflash.core.sampling import logits_to_probs_mx, probs_to_safe_logprobs_mx
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,42 @@ class _MTPSession:
     cur_hidden: Any
     mtp_caches: list[Any]
     cache_supported: list[bool]
+    last_anchor_token: int = 0
+    step0_committed_in_cache: bool = False
+
+
+def _iter_mtp_cache_leaves(cache_obj: Any) -> list[Any]:
+    """Flatten a single KVCache, CacheList, or list[CacheList/KVCache] into trimmable leaves."""
+    if cache_obj is None:
+        return []
+    leaves: list[Any] = []
+    items = cache_obj if isinstance(cache_obj, list) else [cache_obj]
+    for item in items:
+        if item is None:
+            continue
+        if type(item).__name__ == "CacheList" and hasattr(item, "caches"):
+            for sub in item.caches:
+                if sub is not None:
+                    leaves.append(sub)
+        else:
+            leaves.append(item)
+    return leaves
+
+
+def _snapshot_cache_offsets(cache_obj: Any) -> list[tuple[Any, int]]:
+    return [
+        (leaf, int(leaf.offset))
+        for leaf in _iter_mtp_cache_leaves(cache_obj)
+        if hasattr(leaf, "offset")
+    ]
+
+
+def _trim_cache_to_target(offsets: list[tuple[Any, int]], keep_extra: int = 0) -> None:
+    for leaf, pre_off in offsets:
+        target_off = pre_off + keep_extra
+        delta = int(leaf.offset) - target_off
+        if delta > 0 and hasattr(leaf, "trim") and getattr(leaf, "is_trimmable", lambda: False)():
+            leaf.trim(delta)
 
 
 class NativeMTPAccelerator(Drafter):
@@ -83,8 +119,34 @@ class NativeMTPAccelerator(Drafter):
         self.max_draft_tokens = max(self.num_draft_tokens, min(max(len(self.mtp_modules), 3), 4))
 
     @classmethod
-    def try_attach(cls, target_model: Any) -> "NativeMTPAccelerator | None":
+    def try_attach(
+        cls,
+        target_model: Any,
+        *,
+        target_model_path: Any = None,
+        model_config: dict[str, Any] | None = None,
+    ) -> "NativeMTPAccelerator | None":
         mods = find_native_mtp_modules(target_model)
+        if not mods and target_model_path is not None:
+            from localkvflash.backends.accelerators.mtp_loader import (
+                has_standalone_mtp_weights,
+                load_standalone_mtp_heads,
+            )
+
+            if has_standalone_mtp_weights(target_model_path):
+                cfg = model_config or {}
+                standalone_heads = load_standalone_mtp_heads(target_model, target_model_path, cfg)
+                if standalone_heads:
+                    try:
+                        setattr(
+                            target_model,
+                            "mtp",
+                            standalone_heads[0] if len(standalone_heads) == 1 else standalone_heads,
+                        )
+                        setattr(target_model, "_lkvf_standalone_mtp", True)
+                    except Exception:
+                        pass
+                    mods = standalone_heads
         if not mods:
             return None
         logger.info("Detected %d built-in native MTP head(s) on target model", len(mods))
@@ -94,11 +156,24 @@ class NativeMTPAccelerator(Drafter):
     def mode(self) -> str:
         return "mtp"
 
+    @property
+    def _uses_raw_hyper_hidden(self) -> bool:
+        return bool(self.mtp_modules and getattr(self.mtp_modules[0], "wants_raw_hyper_hidden", False))
+
+    @property
+    def _uses_protocol_head(self) -> bool:
+        return bool(self.mtp_modules and hasattr(self.mtp_modules[0], "make_cache"))
+
     def tap_layer_ids(self, target_model: Any) -> list[int]:
         inner, _, _ = _get_target_components(target_model)
         if hasattr(inner, "layers") and inner.layers:
             return [len(inner.layers) - 1]
         return []
+
+    def tap_options(self) -> dict[str, Any]:
+        if self._uses_raw_hyper_hidden:
+            return {"hyper_collapse_mode": "raw"}
+        return {}
 
     def can_accelerate(self, target_model: Any, target_cache: list[Any]) -> bool:
         if not self.mtp_modules:
@@ -121,12 +196,21 @@ class NativeMTPAccelerator(Drafter):
         )
 
     def _make_mtp_caches(self) -> list[Any]:
-        try:
-            from mlx_lm.models.cache import KVCache
+        caches: list[Any] = []
+        for mod in self.mtp_modules:
+            if hasattr(mod, "make_cache") and callable(mod.make_cache):
+                try:
+                    caches.append(mod.make_cache())
+                    continue
+                except Exception:
+                    pass
+            try:
+                from mlx_lm.models.cache import KVCache
 
-            return [KVCache() for _ in self.mtp_modules]
-        except Exception:
-            return [None for _ in self.mtp_modules]
+                caches.append(KVCache())
+            except Exception:
+                caches.append(None)
+        return caches
 
     def begin_session(
         self,
@@ -140,13 +224,38 @@ class NativeMTPAccelerator(Drafter):
         inner, embed, lm_head_fn = _get_target_components(target_model)
         last_idx = len(inner.layers) - 1
         h = initial_hidden[last_idx] if isinstance(initial_hidden, dict) else initial_hidden
+        mtp_caches = self._make_mtp_caches()
+        cache_supported = [c is not None for c in mtp_caches]
+
+        # Prefill standalone MTP KV cache over the prompt tail when full-sequence hidden is available
+        if (
+            self._uses_protocol_head
+            and h is not None
+            and len(prompt_tokens) > 1
+            and int(h.shape[1]) > 1
+            and cache_supported
+            and cache_supported[0]
+        ):
+            try:
+                n_h = int(h.shape[1])
+                # Align hidden states [0 .. n_h-2] with shifted tokens [tail_start+1 .. end]
+                tail_toks = list(prompt_tokens[-n_h:])
+                if len(tail_toks) == n_h and n_h > 1:
+                    emb_shift = embed(mx.array([tail_toks[1:]], dtype=mx.int32))
+                    _ = self.mtp_modules[0](h[:, :-1, :], emb_shift, cache=mtp_caches[0])
+            except Exception as exc:
+                logger.debug("MTP prompt prefill skipped (%s)", exc)
+                mtp_caches = self._make_mtp_caches()
+
         return _MTPSession(
             embed=embed,
             lm_head_fn=lm_head_fn,
             last_layer_idx=last_idx,
             cur_hidden=h[:, -1:, :] if h is not None else None,
-            mtp_caches=self._make_mtp_caches(),
-            cache_supported=[True for _ in self.mtp_modules],
+            mtp_caches=mtp_caches,
+            cache_supported=cache_supported,
+            last_anchor_token=int(first_token),
+            step0_committed_in_cache=False,
         )
 
     def _run_mtp_layer(
@@ -177,9 +286,15 @@ class NativeMTPAccelerator(Drafter):
         tok_emb: mx.array,
         temperature: float,
         top_p: float,
+        top_k: int = 0,
+        min_p: float = 0.0,
     ) -> tuple[int, mx.array, Any | None]:
         """Run one MTP head step and return ``(draft_token_id, next_hidden, optional_probs)``."""
-        if hasattr(mtp_head, "eh_proj"):
+        if hasattr(mtp_head, "make_cache"):
+            c = session.mtp_caches[mod_idx] if session.cache_supported[mod_idx] else None
+            out_h, mixed_h = mtp_head(prev_hidden, tok_emb, cache=c)
+            logits = session.lm_head_fn(mixed_h)
+        elif hasattr(mtp_head, "eh_proj"):
             e = mtp_head.enorm(tok_emb) if hasattr(mtp_head, "enorm") else tok_emb
             h = mtp_head.hnorm(prev_hidden) if hasattr(mtp_head, "hnorm") else prev_hidden
             fused = mtp_head.eh_proj(mx.concatenate([e, h], axis=-1))
@@ -199,8 +314,10 @@ class NativeMTPAccelerator(Drafter):
 
         last_lg = logits[:, -1, :]  # [1, V]
         if temperature > 0.0:
-            probs = _apply_top_p_probs(last_lg, temperature=temperature, top_p=top_p)[0]
-            tok_id = int(mx.random.categorical(mx.log(probs + 1e-12)).item())
+            probs = logits_to_probs_mx(
+                last_lg, temperature=temperature, top_p=top_p, top_k=top_k, min_p=min_p
+            )[0]
+            tok_id = int(mx.random.categorical(probs_to_safe_logprobs_mx(probs)).item())
             return tok_id, out_h, probs
         tok_id = int(mx.argmax(last_lg, axis=-1).item())
         return tok_id, out_h, None
@@ -213,18 +330,18 @@ class NativeMTPAccelerator(Drafter):
         max_k: int,
         temperature: float,
         top_p: float,
+        top_k: int = 0,
+        min_p: float = 0.0,
     ) -> DraftProposal:
         if session.cur_hidden is None or max_k <= 0:
             return DraftProposal(tokens=[])
         k = min(int(max_k), self.max_draft_tokens)
-        pre_offsets = [
-            int(c.offset) if (c is not None and hasattr(c, "offset")) else 0
-            for c in session.mtp_caches
-        ]
+        pre_snapshots = [_snapshot_cache_offsets(c) for c in session.mtp_caches]
         draft_tokens: list[int] = []
         probs_list: list[Any] = []
         h_step = session.cur_hidden
         t_step = anchor_token
+        session.step0_committed_in_cache = False
 
         try:
             for step in range(k):
@@ -238,6 +355,8 @@ class NativeMTPAccelerator(Drafter):
                     tok_emb,
                     temperature=temperature,
                     top_p=top_p,
+                    top_k=top_k,
+                    min_p=min_p,
                 )
                 draft_tokens.append(d_tok)
                 if p_step is not None:
@@ -248,12 +367,13 @@ class NativeMTPAccelerator(Drafter):
             draft_tokens = []
             probs_list = []
         finally:
-            # Always trim speculative entries from MTP caches; committed hidden states re-anchor cleanly
-            for c, pre_off in zip(session.mtp_caches, pre_offsets, strict=True):
-                if c is not None and hasattr(c, "offset") and hasattr(c, "trim"):
-                    delta = int(c.offset) - pre_off
-                    if delta > 0 and c.is_trimmable():
-                        c.trim(delta)
+            # For standalone protocol MTP heads: step 0 ran on ground-truth (cur_hidden, anchor_token),
+            # so when draft_tokens is non-empty we keep position +1 in cache (saves 1 MTP pass/cycle!)
+            # and trim only recursive steps 1..k-1.
+            keep_step0 = bool(self._uses_protocol_head and draft_tokens)
+            session.step0_committed_in_cache = keep_step0
+            for idx, snap in enumerate(pre_snapshots):
+                _trim_cache_to_target(snap, keep_extra=1 if (keep_step0 and idx == 0) else 0)
 
         draft_probs = mx.stack(probs_list, axis=0) if (probs_list and len(probs_list) == len(draft_tokens)) else None
         return DraftProposal(tokens=draft_tokens, draft_probs=draft_probs)
@@ -268,12 +388,36 @@ class NativeMTPAccelerator(Drafter):
         captured_hidden: dict[int, Any],
     ) -> None:
         step_h = captured_hidden.get(session.last_layer_idx)
+        session.last_anchor_token = int(bonus_token)
         if step_h is None:
+            session.step0_committed_in_cache = False
             return
-        # Advance primary MTP KV cache over committed prefix tokens if transformer_layer uses cache
-        if committed_len > 1 and session.cache_supported and session.cache_supported[0]:
+        # Advance primary MTP KV cache over newly accepted tokens with ground-truth target hidden states
+        if session.cache_supported and session.cache_supported[0]:
             mtp0 = self.mtp_modules[0]
-            if hasattr(mtp0, "eh_proj") and (hasattr(mtp0, "transformer_layer") or hasattr(mtp0, "layer")):
+            if hasattr(mtp0, "make_cache"):
+                try:
+                    if session.step0_committed_in_cache:
+                        # verify_ids[0] (anchor) was already committed during propose() step 0!
+                        if committed_len > 1:
+                            c_embs = session.embed(mx.array([verify_ids[1:committed_len]], dtype=mx.int32))
+                            h_in = step_h[:, : committed_len - 1, :]
+                            _ = mtp0(h_in, c_embs, cache=session.mtp_caches[0])
+                    else:
+                        # Commit all committed_len positions [prev_hidden, step_h[:, :committed_len-1]]
+                        if session.cur_hidden is not None:
+                            h_parts = [session.cur_hidden]
+                            if committed_len > 1:
+                                h_parts.append(step_h[:, : committed_len - 1, :])
+                            h_in = mx.concatenate(h_parts, axis=1) if len(h_parts) > 1 else h_parts[0]
+                            c_embs = session.embed(mx.array([verify_ids[:committed_len]], dtype=mx.int32))
+                            _ = mtp0(h_in, c_embs, cache=session.mtp_caches[0])
+                except Exception as exc:
+                    logger.debug("Standalone MTP cache commit reset (%s)", exc)
+                    session.mtp_caches = self._make_mtp_caches()
+            elif committed_len > 1 and hasattr(mtp0, "eh_proj") and (
+                hasattr(mtp0, "transformer_layer") or hasattr(mtp0, "layer")
+            ):
                 try:
                     c_embs = session.embed(mx.array([verify_ids[: committed_len - 1]], dtype=mx.int32))
                     e = mtp0.enorm(c_embs) if hasattr(mtp0, "enorm") else c_embs
@@ -283,6 +427,7 @@ class NativeMTPAccelerator(Drafter):
                 except Exception:
                     session.cache_supported[0] = False
                     session.mtp_caches[0] = None
+        session.step0_committed_in_cache = False
         session.cur_hidden = step_h[:, committed_len - 1 : committed_len, :]
 
     def on_fallback_step(
@@ -293,9 +438,24 @@ class NativeMTPAccelerator(Drafter):
         captured_hidden: dict[int, Any] | None = None,
         reanchored: bool = False,
     ) -> None:
+        prev_anchor = session.last_anchor_token
+        session.last_anchor_token = int(emitted_token)
+        session.step0_committed_in_cache = False
         if captured_hidden and session.last_layer_idx in captured_hidden:
             if reanchored:
                 session.mtp_caches = self._make_mtp_caches()
+            elif (
+                self._uses_protocol_head
+                and session.cur_hidden is not None
+                and session.cache_supported
+                and session.cache_supported[0]
+            ):
+                # Keep MTP cache synchronized during 2-token baseline calibration
+                try:
+                    emb_prev = session.embed(mx.array([[prev_anchor]], dtype=mx.int32))
+                    _ = self.mtp_modules[0](session.cur_hidden, emb_prev, cache=session.mtp_caches[0])
+                except Exception:
+                    session.mtp_caches = self._make_mtp_caches()
             session.cur_hidden = captured_hidden[session.last_layer_idx][:, -1:, :]
         elif not captured_hidden:
             session.cur_hidden = None
