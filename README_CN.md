@@ -9,7 +9,7 @@
 本地跑 AI，电脑不再卡顿。LocalKVFlash 借用电脑空闲固态硬盘（SSD）充当临时“扩容内存”，让 16GB / 24GB 笔记本也能流畅跑动原本装不下的大参数开源模型；跑模型的同时刷网页、办公、写代码照样丝滑，关掉软件瞬间自动清空，不占电脑一丁点空间。
 
 <p>
-  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.3.3-111111?style=flat-square" alt="Release v0.3.3"></a>
+  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.4.0-111111?style=flat-square" alt="Release v0.4.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20(MLX)%20%7C%20Windows%20%7C%20Linux-111111?style=flat-square" alt="Platforms">
   <img src="https://img.shields.io/badge/权重误差-0.000000-111111?style=flat-square" alt="0 权重压缩">
@@ -19,7 +19,12 @@
 [English](README.md) · **简体中文** · [官网](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [桌面端 (`app/`)](app/) · [安全说明](SECURITY.md) · [更新日志](CHANGELOG.md)
 
 <br/>
-<img src="assets/hf-chart-overview.png" alt="LocalKVFlash 16GB–48GB+ 真机实测 Benchmark 对比（MLX & GGUF vs LM Studio）" width="900" />
+<a href="https://jfson.github.io/LocalKVFlash/#live-demo">
+  <img src="assets/localkvflash-v040-cover-cn.png" alt="LocalKVFlash 60秒真机编码实测对比：不开 (39.4 tok/s) vs 开启 (117.4 tok/s) · Qwen4-35B-A3B" width="900" />
+</a>
+
+<sub><b>60 秒真机 Coding 实录对比（千问 Qwen4-35B-A3B · Apple M4 Pro 48 GB · 两次独立顺序实测零抢占）：</b> 全程 <code>2.16×</code> 提速（<code>4,861 vs 2,247 tok</code>）· 峰值 <code>121.5 tok/s</code>（<code>2.61×</code>）· 物理内存直省 <code>-11.67 GB</code> · CPU 降低 <code>51%</code><br/>
+▶ <a href="https://jfson.github.io/LocalKVFlash/#live-demo"><b>在官网直接观看 60s 实机对比视频</b></a> · <a href="https://jfson.github.io/LocalKVFlash/media/localkvflash-v040-coding-benchmark-cn.mp4">直链播放 (中文 MP4)</a> · <a href="https://jfson.github.io/LocalKVFlash/media/localkvflash-v040-coding-benchmark-en.mp4">English MP4</a> · <a href="assets/localkvflash-v040-coding-benchmark-cn.png">60 秒完整遥测总览图</a></sub>
 
 </div>
 
@@ -90,6 +95,10 @@ console.log(res.choices[0].message.content, res.lkvf);
 ## 核心实测 Benchmark（Apple M4 Pro 48GB · 正式 HTTP 接口）
 
 <p align="center">
+  <img src="assets/hf-chart-overview.png" alt="LocalKVFlash 16GB–48GB+ 真机实测 Benchmark 对比（MLX & GGUF vs LM Studio）" width="880" />
+</p>
+
+<p align="center">
   <img src="assets/benchmarks-preview.png" alt="LocalKVFlash 16GB-48GB+ 统一内存扩容与速度实测" width="840" />
 </p>
 
@@ -158,9 +167,9 @@ console.log(res.choices[0].message.content, res.lkvf);
 
 | 版本 | 平台 | 产物 | 安装方式 |
 | :--- | :--- | :--- | :--- |
-| **v0.3.3** | **macOS Apple Silicon** | [`LocalKVFlash-0.3.3-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3) | 拖入 `/Applications` |
-| **v0.3.3** | **Windows 10 / 11** | [`LocalKVFlash-0.3.3-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3) | 运行 `launch_localkvflash.ps1` |
-| **v0.3.3** | **Linux x64 / arm64** | [`LocalKVFlash-0.3.3-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3) | 运行 `./install_linux.sh` |
-| **v0.3.3** | **Python SDK & npm CLI** | [`localkvflash-0.3.3`（`.whl` / `.tgz`）](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3) | `npx localkvflash` / `pip install` |
+| **v0.4.0** | **macOS Apple Silicon** | [`LocalKVFlash-0.4.0-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0) | 拖入 `/Applications` |
+| **v0.4.0** | **Windows 10 / 11** | [`LocalKVFlash-0.4.0-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0) | 运行 `launch_localkvflash.ps1` |
+| **v0.4.0** | **Linux x64 / arm64** | [`LocalKVFlash-0.4.0-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0) | 运行 `./install_linux.sh` |
+| **v0.4.0** | **Python SDK & npm CLI** | [`localkvflash-0.4.0`（`.whl` / `.tgz`）](https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0) | `npx localkvflash` / `pip install` |
 
 MIT © [Jfson Sun](https://github.com/jfson)

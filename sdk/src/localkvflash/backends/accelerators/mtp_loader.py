@@ -38,6 +38,7 @@ import inspect
 import json
 import logging
 import re
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -68,10 +69,10 @@ _EXTRA_LAYER_RE = re.compile(r"^(?:language_model\.)?(?:model\.)?layers\.(\d+)\.
 
 @dataclass(frozen=True)
 class StandaloneMTPSpec:
-    """Structural description of standalone MTP weights discovered in a checkpoint."""
+    """Structural description of standalone MTP / built-in drafter weights discovered in a checkpoint."""
 
-    paradigm: str  # "hyper_connection" | "standard_concat"
-    prefixes: tuple[str, ...]  # Ordered checkpoint prefixes (one per standalone MTP head)
+    paradigm: str  # "hyper_connection" | "standard_concat" | "q_only_assistant"
+    prefixes: tuple[str, ...]  # Ordered checkpoint prefixes (one per standalone MTP / drafter head)
     weight_keys: tuple[str, ...]
     fold_zero_centered_norms: bool = False
 
@@ -80,12 +81,24 @@ def _load_weight_map(model_dir: Path, weight_map: dict[str, str] | None = None) 
     if weight_map is not None:
         return weight_map
     idx_file = model_dir / "model.safetensors.index.json"
-    if not idx_file.is_file():
-        return {}
-    try:
-        return json.loads(idx_file.read_text(encoding="utf-8")).get("weight_map", {}) or {}
-    except Exception:
-        return {}
+    if idx_file.is_file():
+        try:
+            return json.loads(idx_file.read_text(encoding="utf-8")).get("weight_map", {}) or {}
+        except Exception:
+            return {}
+    # Single-shard checkpoint fallback: read only the safetensors JSON header (0 tensor bytes read)
+    single_files = sorted(model_dir.glob("*.safetensors"))
+    if len(single_files) == 1:
+        sf = single_files[0]
+        try:
+            with open(sf, "rb") as fp:
+                hdr_len = struct.unpack("<Q", fp.read(8))[0]
+                if 0 < hdr_len <= 64 * 1024 * 1024:
+                    meta = json.loads(fp.read(hdr_len).decode("utf-8"))
+                    return {k: sf.name for k in meta if k != "__metadata__"}
+        except Exception:
+            pass
+    return {}
 
 
 def _detect_zero_centered_norm_fold(weight_map: dict[str, str], keys: list[str]) -> bool:
@@ -130,7 +143,11 @@ def detect_standalone_mtp_spec(
         is_hc = any(s.startswith("fc_hidden.") for s in stripped) and any(
             s.startswith("fc_embedding.") for s in stripped
         )
-        has_layer_weights = any("layers." in s or "self_attn." in s or "mlp." in s for s in stripped)
+        has_layer_weights = any(
+            tok in s
+            for s in stripped
+            for tok in ("layers.", "self_attn.", "mlp.", "eh_proj.", "fc_hidden.")
+        )
         if not has_layer_weights:
             return None
         paradigm = "hyper_connection" if is_hc else "standard_concat"
@@ -177,6 +194,37 @@ def detect_standalone_mtp_spec(
             weight_keys=all_keys,
             fold_zero_centered_norms=False,
         )
+
+    # 3. Gemma 4 / Q-only built-in Assistant / Drafter heads (`assistant.*`, `drafter.*`,
+    #    `model.assistant.*`, `language_model.assistant.*` carrying `pre_projection` + `post_projection`)
+    asst_prefixes: dict[str, list[str]] = {}
+    for k in wm:
+        for pref in (
+            "model.language_model.assistant.",
+            "language_model.assistant.",
+            "model.assistant.",
+            "assistant.",
+            "model.language_model.drafter.",
+            "language_model.drafter.",
+            "model.drafter.",
+            "drafter.",
+        ):
+            if k.startswith(pref):
+                asst_prefixes.setdefault(pref, []).append(k)
+                break
+    if asst_prefixes:
+        pref = max(asst_prefixes, key=lambda p: len(asst_prefixes[p]))
+        keys = sorted(asst_prefixes[pref])
+        stripped = [k[len(pref) :] for k in keys]
+        has_proj = any("pre_projection." in s for s in stripped) or any("post_projection." in s for s in stripped)
+        has_layers = any("layers." in s or "self_attn." in s for s in stripped)
+        if has_proj or has_layers:
+            return StandaloneMTPSpec(
+                paradigm="q_only_assistant",
+                prefixes=(pref,),
+                weight_keys=tuple(keys),
+                fold_zero_centered_norms=False,
+            )
 
     return None
 
@@ -609,6 +657,16 @@ def load_standalone_mtp_heads(
     heads: list[Any] = []
 
     try:
+        if spec.paradigm == "q_only_assistant":
+            # Q-only target-KV-sharing drafters (e.g. Gemma 4 assistant head) require
+            # live KV-cache sharing from the target model port (or dedicated model.drafter).
+            logger.info(
+                "Detected built-in Q-only assistant/drafter weights (%s) in %s; "
+                "using live target drafter module if exposed by model port.",
+                spec.prefixes[0],
+                root.name,
+            )
+            return []
         if spec.paradigm == "hyper_connection":
             mixer = getattr(inner, "hyper_connection_mixer", None)
             if mixer is None or not hasattr(mixer, "hc_norm"):

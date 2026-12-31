@@ -2,6 +2,29 @@
 
 All notable changes to **LocalKVFlash** are documented in this file.
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- **Apple Silicon Adaptive Dual-Mode Scheduler (`core/batch_scheduler.py`)**:
+  - Automatically switches between **Single-Stream Speculative Mode** (`C = 1`, zero batching overhead, up to 130+ tok/s) and **Continuous Batching Mode** (`C >= 2`, shared weight reads across concurrent agents with dynamic wave admission and Hot-RAM/NVMe prefix restore).
+  - Transparent `QuantizedKVCache` promote-to-`KVCache` on batch entry and re-quantize on slot exit, sparse `ArraysCache` `None`-slot merge/extract guards, deep-cloned Hot-RAM fork isolation across `KVCache` / `QuantizedKVCache` / `RotatingKVCache` / `ChunkedKVCache` / `ConcatenateKVCache` / `ArraysCache` / `MambaCache` / `CacheList`, fail-closed serial fallback for unverified future cache classes, and wave-end deferred SSD persistence on the dedicated `lkvf-gpu-engine` thread.
+  - **Cost-Aware Crossover Gate (`should_batch_wave`) & Online EMA Self-Calibration**: Automatically shields speculative + Direct-IO cold-table offloaded MoEs (e.g. `Qwen4-35B + DFlash2`) from small-batch throughput regressions while unlocking batch speedups on pure-RAM MoEs.
+- **Universal Multi-Family Reasoning & Tool-Call Parsers (`server/reasoning_parser.py`, `server/tool_parser.py`)**:
+  - Unified zero-leakage streaming & non-streaming `reasoning_content` splitting across Gemma 4 (`<|channel>thought ... <channel|>`), Qwen / DeepSeek / GLM / MiniMax (`<think>...</think>`), GPT-OSS Harmony (`<|channel|>analysis<|message|>...<|end|>`), and Muse (`to=self<|message|>...<|eom|>`), including prompt-prefilled open-tag detection and normalized `enable_thinking` / `reasoning_effort` / Anthropic `thinking` controls across all 5 HTTP APIs.
+  - Added native **DeepSeek V3/R1/V3.2/V4** (`<｜tool▁calls▁begin｜>...`) and **GPT-OSS Harmony** (`to=functions.name<|message|>{...}<|call|>`) tool-call extractors alongside Qwen, Llama, Mistral, and Gemma 4.
+- **Fast O(V) `mx.argpartition` GPU Sampling (`core/sampling.py`)**:
+  - Replaced full O(V log V) `mx.argsort` with `mx.argpartition` top-K slicing on large vocabularies (2.35×–2.4× faster sampling on 248K-vocab models).
+- **Permanent Multi-MoE & Edge-Case Stress Matrix (`sdk/tests/test_moe_stress_matrix.py`, `docs/RELEASE-TEST-PLAN.md`)**:
+  - Added 29 new automated tests (110 pytest total) covering all 4 MoE cache topologies, staggered arrival, SWA rotation, same-session parallel fork aliasing, single↔batch oscillation, control-plane pause chaos, and an opt-in real-hardware 3-MoE stress gate (`LKVF_LIVE_STRESS=1`).
+- **60-Second Bilingual Live Coding Benchmark Showcase (CN + EN)**:
+  - Isolated sequential 60s `Qwen4-35B-A3B` coding-edit comparison videos & max-delta covers (`2.16×` overall, `121.5 tok/s` peak, `-11.67 GB` physical RAM, `-51%` CPU) integrated into `README.md`, `README_CN.md`, and the official GitHub Pages site (`#live-demo`).
+
+### Fixed
+- **Issue #1 Systemic Compatibility Fixes (Gemma 4 & Multi-Family Acceleration)**:
+  - Eliminated `<|channel>thought` / `<channel|>` raw thinking marker leaks into visible `content` across OpenAI, Responses, Anthropic, Gemini, and Ollama streaming/non-streaming protocols.
+  - Replaced uncalibrated speculative fallback with true `mx.async_eval` vanilla baseline calibration, severe regression circuit breaker, and per-model `DrafterThroughputMemory` so mismatched/slow drafts never degrade decode speed.
+  - Unified built-in MTP / Drafter discovery and universal `mlx-lm` pre-flight dependency diagnostics.
+
 ## [0.3.3] - 2026-12-17
 
 ### Added

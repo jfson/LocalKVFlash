@@ -574,6 +574,7 @@ class MLXBackend(CacheBackend):
         messages: Sequence[dict[str, Any]],
         add_generation_prompt: bool = True,
         tools: Optional[Sequence[dict[str, Any]]] = None,
+        chat_template_kwargs: Optional[dict[str, Any]] = None,
     ) -> list[int]:
         if self.tokenizer is None:
             raise RuntimeError("Model not loaded yet")
@@ -582,6 +583,7 @@ class MLXBackend(CacheBackend):
             messages,
             add_generation_prompt=add_generation_prompt,
             tools=tools,
+            chat_template_kwargs=chat_template_kwargs,
             model_dir=self.model_path,
             encode_text_fn=self.encode_text,
         )
@@ -996,6 +998,7 @@ class MLXBackend(CacheBackend):
                     t_dec0 = time.perf_counter()
 
                     if use_drafter and (not tap_ids or tapped_hidden is not None):
+                        accel_draft_id = str(getattr(self.accelerator, "draft_path", "") or "")
                         tok_iter = SpeculativeEngine.run(
                             self.accelerator,
                             target_model=self.model,
@@ -1011,6 +1014,7 @@ class MLXBackend(CacheBackend):
                             top_k=eff_top_k,
                             min_p=eff_min_p,
                             cancel_event=cancel_event,
+                            memory_key=f"{self._fingerprint}:{accel_draft_id}",
                         )
                     else:
                         tok_iter = async_decode_loop(

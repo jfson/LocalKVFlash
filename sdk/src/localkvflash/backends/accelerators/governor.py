@@ -18,9 +18,10 @@ Provides:
 
 from __future__ import annotations
 
+import threading
 from collections import deque
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 try:
     import mlx.core as mx
@@ -254,9 +255,16 @@ class SpeculationGovernor:
             if spec_tps < base_tps * self.min_throughput_ratio:
                 # Speculation is currently SLOWER than vanilla single-token decoding!
                 self._good_windows = 0
+                severe_regression = spec_tps < base_tps * 0.80
                 if self.current_draft_len > self.min_draft_len:
-                    # Step down verify depth first (cuts MoE expert-union verify cost)
-                    self.current_draft_len = max(self.min_draft_len, self.current_draft_len - 2)
+                    if severe_regression:
+                        # Severe net-negative speedup (>20% slower than vanilla): drop straight to min depth
+                        self.current_draft_len = self.min_draft_len
+                    else:
+                        # Step down verify depth proportionally (cuts MoE expert-union verify cost;
+                        # preserves 7->5->3 on block-8 while converging fast on block-16+)
+                        step_down = max(2, (self.current_draft_len - self.min_draft_len) // 2)
+                        self.current_draft_len = max(self.min_draft_len, self.current_draft_len - step_down)
                     self._recent_timed.clear()
                 else:
                     # Already at minimum draft depth and still net negative -> trip circuit breaker!
@@ -295,6 +303,102 @@ class SpeculationGovernor:
         self._consecutive_misses = 0
         self._consecutive_breaks = 0
         self._good_windows = 0
+
+    def seed_from_memory(
+        self,
+        *,
+        baseline_step_ema: float = 0.0,
+        consecutive_breaks: int = 0,
+    ) -> None:
+        """Seed baseline latency and backoff from prior turns on the same (model, drafter) pair."""
+        if baseline_step_ema > 1e-6:
+            self._baseline_step_ema = float(baseline_step_ema)
+            self._baseline_samples = max(self._baseline_samples, 4)
+        if consecutive_breaks >= 2:
+            self._consecutive_breaks = int(consecutive_breaks)
+            self.current_draft_len = self.min_draft_len
+            # Start in cooldown immediately so persistently net-negative drafts don't drag every request
+            backoff = min(
+                self.max_cooldown_tokens,
+                self.base_cooldown_tokens * (2 ** min(self._consecutive_breaks - 1, 5)),
+            )
+            self._cooldown_remaining = backoff
+
+
+@dataclass
+class _ThroughputRecord:
+    baseline_step_ema: float = 0.0
+    consecutive_breaks: int = 0
+    net_negative_turns: int = 0
+    net_positive_turns: int = 0
+
+
+class DrafterThroughputMemory:
+    """Thread-safe cross-request memory of measured baseline & circuit-break history.
+
+    Prevents a net-negative ``(model, drafter, temp_bucket)`` pair on fast Apple Silicon
+    (e.g. M5 Max running Gemma 4 at 138 tok/s vanilla vs 95 tok/s DFlash) from resetting
+    to full speculative overhead on every new request.
+    """
+
+    def __init__(self, max_entries: int = 64) -> None:
+        self._max_entries = max(8, int(max_entries))
+        self._lock = threading.RLock()
+        self._records: dict[tuple[str, str, str], _ThroughputRecord] = {}
+
+    @staticmethod
+    def temp_bucket(temperature: float) -> str:
+        return "greedy" if float(temperature) <= 0.0 else "sampled"
+
+    def seed(self, key: tuple[str, str, str], governor: SpeculationGovernor) -> bool:
+        """Apply remembered baseline & backoff to ``governor``; return True if baseline seeded."""
+        with self._lock:
+            rec = self._records.get(key)
+            if rec is None or rec.baseline_step_ema <= 0.0:
+                return False
+            governor.seed_from_memory(
+                baseline_step_ema=rec.baseline_step_ema,
+                consecutive_breaks=rec.consecutive_breaks,
+            )
+            return True
+
+    def update(
+        self,
+        key: tuple[str, str, str],
+        governor: SpeculationGovernor,
+        *,
+        had_spec_steps: bool = True,
+    ) -> None:
+        """Persist updated baseline EMA and circuit-break state at the end of a turn."""
+        with self._lock:
+            rec = self._records.get(key)
+            if rec is None:
+                if len(self._records) >= self._max_entries:
+                    self._records.pop(next(iter(self._records)))
+                rec = _ThroughputRecord()
+                self._records[key] = rec
+            if governor._baseline_step_ema > 1e-6:
+                if rec.baseline_step_ema <= 0.0:
+                    rec.baseline_step_ema = governor._baseline_step_ema
+                else:
+                    rec.baseline_step_ema = 0.7 * rec.baseline_step_ema + 0.3 * governor._baseline_step_ema
+            if governor.circuit_breaks > 0:
+                rec.consecutive_breaks = max(rec.consecutive_breaks + 1, governor._consecutive_breaks)
+                rec.net_negative_turns += 1
+            elif had_spec_steps and governor._good_windows >= 2:
+                rec.consecutive_breaks = 0
+                rec.net_positive_turns += 1
+
+    def get(self, key: tuple[str, str, str]) -> Optional[_ThroughputRecord]:
+        with self._lock:
+            return self._records.get(key)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._records.clear()
+
+
+DEFAULT_THROUGHPUT_MEMORY = DrafterThroughputMemory()
 
 
 # ---------------------------------------------------------------------------

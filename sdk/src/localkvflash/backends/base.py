@@ -70,8 +70,9 @@ class CacheBackend(ABC):
         messages: Sequence[dict[str, Any]],
         add_generation_prompt: bool = True,
         tools: Optional[Sequence[dict[str, Any]]] = None,
+        chat_template_kwargs: Optional[dict[str, Any]] = None,
     ) -> list[int]:
-        """Apply chat template (including optional OpenAI tools) and tokenize messages."""
+        """Apply chat template (including optional OpenAI tools & template kwargs) and tokenize messages."""
 
     @abstractmethod
     def encode_text(self, text: str) -> list[int]:

@@ -217,6 +217,7 @@ class LlamaCppBackend(CacheBackend):
         messages: Sequence[dict[str, Any]],
         add_generation_prompt: bool,
         tools: Optional[Sequence[dict[str, Any]]] = None,
+        chat_template_kwargs: Optional[dict[str, Any]] = None,
     ) -> Optional[str]:
         """Render native GGUF ``tokenizer.chat_template`` with sandboxed Jinja2."""
         metadata = getattr(self.llm, "metadata", None)
@@ -251,6 +252,8 @@ class LlamaCppBackend(CacheBackend):
             for m in normalize_messages_for_chat_template(messages)
         ]
 
+        extra_ctx = dict(chat_template_kwargs or {})
+
         if tools:
             if "tools" in template_str:
                 try:
@@ -261,6 +264,7 @@ class LlamaCppBackend(CacheBackend):
                             bos_token=bos_str,
                             eos_token=eos_str,
                             tools=list(tools),
+                            **extra_ctx,
                         )
                     )
                 except Exception:
@@ -275,6 +279,7 @@ class LlamaCppBackend(CacheBackend):
                     add_generation_prompt=add_generation_prompt,
                     bos_token=bos_str,
                     eos_token=eos_str,
+                    **extra_ctx,
                 )
             )
         except Exception:
@@ -369,11 +374,15 @@ class LlamaCppBackend(CacheBackend):
         messages: Sequence[dict[str, Any]],
         add_generation_prompt: bool = True,
         tools: Optional[Sequence[dict[str, Any]]] = None,
+        chat_template_kwargs: Optional[dict[str, Any]] = None,
     ) -> list[int]:
         if self.llm is None:
             raise RuntimeError("GGUF model not loaded yet")
         text = self._render_native_chat_template(
-            messages, add_generation_prompt=add_generation_prompt, tools=tools
+            messages,
+            add_generation_prompt=add_generation_prompt,
+            tools=tools,
+            chat_template_kwargs=chat_template_kwargs,
         )
         if text is None:
             text = self._render_arch_fallback_template(

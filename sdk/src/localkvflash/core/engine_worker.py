@@ -20,12 +20,15 @@ queues with immediate cancellation on client disconnect.
 from __future__ import annotations
 
 import asyncio
+import collections
 import queue
 import threading
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Iterator, Optional, TypeVar
+
+from localkvflash.core.batch_scheduler import AdaptiveBatchCoordinator, BatchedGenerationRequest
 
 T = TypeVar("T")
 
@@ -51,14 +54,22 @@ class _StreamJob:
     kwargs: dict[str, Any]
     cancel_event: threading.Event
     emit_fn: Callable[[str, Any], None]
+    batch_req: Optional[BatchedGenerationRequest] = None
 
 
 class EngineExecutor:
-    """Single-thread FIFO executor pinning all MLX/GPU inference to one OS thread."""
+    """Single-thread FIFO executor pinning all MLX/GPU inference to one OS thread.
 
-    def __init__(self, thread_name: str = "lkvf-gpu-engine") -> None:
+    Supports Adaptive Dual-Mode Scheduling via ``AdaptiveBatchCoordinator``:
+      - Concurrency = 1 -> zero-overhead single-stream speculative decoding
+      - Concurrency >= 2 -> iteration-level Continuous Batching on the same GPU thread
+    """
+
+    def __init__(self, thread_name: str = "lkvf-gpu-engine", *, max_batch_size: int = 8) -> None:
         self._thread_name = thread_name
         self._jobs: queue.Queue[Any] = queue.Queue()
+        self._deferred: collections.deque[Any] = collections.deque()
+        self.batch_coordinator = AdaptiveBatchCoordinator(max_batch_size=max_batch_size)
         self._closed = False
         self._busy = False
         self._started_ts = time.time()
@@ -93,7 +104,7 @@ class EngineExecutor:
 
     @property
     def queue_depth(self) -> int:
-        return self._jobs.qsize()
+        return self._jobs.qsize() + len(self._deferred)
 
     def status(self) -> dict[str, Any]:
         return {
@@ -104,15 +115,22 @@ class EngineExecutor:
             "queue_depth": self.queue_depth,
             "total_jobs": self._total_jobs,
             "cancelled_queued": self._cancelled_queued,
+            "batching": self.batch_coordinator.status(),
         }
 
     def _run_loop(self) -> None:
         self._worker_ident = threading.get_ident()
         self._ready_evt.set()
         while True:
-            job = self._jobs.get()
+            from_queue = False
+            if self._deferred:
+                job = self._deferred.popleft()
+            else:
+                job = self._jobs.get()
+                from_queue = True
             if job is _STOP_SENTINEL:
-                self._jobs.task_done()
+                if from_queue:
+                    self._jobs.task_done()
                 return
             self._busy = True
             self._total_jobs += 1
@@ -123,7 +141,62 @@ class EngineExecutor:
                     self._execute_stream(job)
             finally:
                 self._busy = False
-                self._jobs.task_done()
+                if from_queue:
+                    self._jobs.task_done()
+
+    def _pull_matching_batch_jobs(self, backend: Any, limit: int) -> list[BatchedGenerationRequest]:
+        """Non-blockingly pull up to ``limit`` queued batch-eligible jobs for ``backend``.
+
+        Stops immediately at any non-matching job (e.g. ``_CallJob`` like pause/load/eject
+        or ``_STOP_SENTINEL``) and stashes it in ``self._deferred`` to preserve strict FIFO
+        control-barrier ordering.
+        """
+        pulled: list[BatchedGenerationRequest] = []
+        if limit <= 0:
+            return pulled
+
+        while len(pulled) < limit and self._deferred:
+            nxt = self._deferred[0]
+            if (
+                isinstance(nxt, _StreamJob)
+                and nxt.batch_req is not None
+                and nxt.batch_req.backend is backend
+            ):
+                self._deferred.popleft()
+                if nxt.cancel_event.is_set():
+                    self._cancelled_queued += 1
+                    nxt.emit_fn(_DONE, None)
+                    continue
+                self._total_jobs += 1
+                nxt.batch_req.emit_fn = nxt.emit_fn
+                nxt.batch_req.cancel_event = nxt.cancel_event
+                pulled.append(nxt.batch_req)
+            else:
+                return pulled
+
+        while len(pulled) < limit:
+            try:
+                nxt = self._jobs.get_nowait()
+            except queue.Empty:
+                break
+            self._jobs.task_done()
+            if (
+                isinstance(nxt, _StreamJob)
+                and nxt.batch_req is not None
+                and nxt.batch_req.backend is backend
+            ):
+                if nxt.cancel_event.is_set():
+                    self._cancelled_queued += 1
+                    nxt.emit_fn(_DONE, None)
+                    continue
+                self._total_jobs += 1
+                nxt.batch_req.emit_fn = nxt.emit_fn
+                nxt.batch_req.cancel_event = nxt.cancel_event
+                pulled.append(nxt.batch_req)
+            else:
+                self._deferred.append(nxt)
+                break
+        return pulled
 
     def _execute_call(self, job: _CallJob) -> None:
         if job.cancel_event is not None and job.cancel_event.is_set():
@@ -145,10 +218,47 @@ class EngineExecutor:
             self._cancelled_queued += 1
             job.emit_fn(_DONE, None)
             return
+
+        # Adaptive Dual-Mode Scheduling:
+        # When >= 2 batch-eligible streaming requests for the same MLX backend are queued
+        # simultaneously, verify BOTH cache capability AND the cost-aware crossover gate
+        # before engaging iteration-level Continuous Batching. Otherwise take the
+        # zero-overhead single-stream speculative path untouched.
+        if job.batch_req is not None and self.queue_depth > 0:
+            be = job.batch_req.backend
+            if self.batch_coordinator.can_batch_backend(be):
+                est_pending = 1 + self.queue_depth
+                allow_batch, _reason = self.batch_coordinator.should_batch_wave(be, est_pending)
+                if allow_batch:
+                    peers = self._pull_matching_batch_jobs(be, self.batch_coordinator.max_batch_size - 1)
+                    if peers:
+                        job.batch_req.emit_fn = job.emit_fn
+                        job.batch_req.cancel_event = job.cancel_event
+                        self.batch_coordinator.run_continuous_batch(
+                            be,
+                            [job.batch_req, *peers],
+                            pull_more_fn=lambda lim: self._pull_matching_batch_jobs(be, lim),
+                        )
+                        return
+            else:
+                with self.batch_coordinator._lock:
+                    self.batch_coordinator.fallback_to_serial += 1
+
+        self.batch_coordinator.mark_single_start()
         gen: Optional[Iterator[Any]] = None
         try:
             gen = job.gen_fn(*job.args, **job.kwargs)
             for item in gen:
+                if (
+                    job.batch_req is not None
+                    and isinstance(item, tuple)
+                    and len(item) == 2
+                    and item[1] is not None
+                ):
+                    dec_tps = getattr(item[1], "decode_tps", 0.0)
+                    dec_toks = getattr(item[1], "decode_tokens", 0)
+                    if dec_tps and dec_toks >= 8:
+                        self.batch_coordinator.record_single_throughput(job.batch_req.backend, float(dec_tps))
                 job.emit_fn(_ITEM, item)
                 if job.cancel_event.is_set():
                     break
@@ -157,6 +267,7 @@ class EngineExecutor:
         else:
             job.emit_fn(_DONE, None)
         finally:
+            self.batch_coordinator.mark_idle()
             if gen is not None and hasattr(gen, "close"):
                 try:
                     gen.close()
@@ -203,6 +314,7 @@ class EngineExecutor:
         gen_fn: Callable[..., Iterator[T]],
         *args: Any,
         cancel_event: Optional[threading.Event] = None,
+        batch_req: Optional[BatchedGenerationRequest] = None,
         **kwargs: Any,
     ) -> Iterator[T]:
         """Iterate a generator pinned to the GPU thread from synchronous caller code."""
@@ -216,7 +328,16 @@ class EngineExecutor:
         def _emit(kind: str, payload: Any) -> None:
             out_q.put((kind, payload))
 
-        self._jobs.put(_StreamJob(gen_fn=gen_fn, args=args, kwargs=kwargs, cancel_event=ev, emit_fn=_emit))
+        self._jobs.put(
+            _StreamJob(
+                gen_fn=gen_fn,
+                args=args,
+                kwargs=kwargs,
+                cancel_event=ev,
+                emit_fn=_emit,
+                batch_req=batch_req,
+            )
+        )
         try:
             while True:
                 kind, payload = out_q.get()
@@ -240,6 +361,7 @@ class EngineExecutor:
         disconnect_check: Optional[Callable[[], Any]] = None,
         keepalive_interval: Optional[float] = None,
         keepalive_sentinel: Any = None,
+        batch_req: Optional[BatchedGenerationRequest] = None,
         **kwargs: Any,
     ) -> AsyncIterator[Any]:
         """Async generator streaming items produced on the pinned GPU thread.
@@ -268,7 +390,16 @@ class EngineExecutor:
                 # Event loop already closed
                 ev.set()
 
-        self._jobs.put(_StreamJob(gen_fn=gen_fn, args=args, kwargs=kwargs, cancel_event=ev, emit_fn=_emit))
+        self._jobs.put(
+            _StreamJob(
+                gen_fn=gen_fn,
+                args=args,
+                kwargs=kwargs,
+                cancel_event=ev,
+                emit_fn=_emit,
+                batch_req=batch_req,
+            )
+        )
         use_keepalive = (
             keepalive_interval is not None
             and keepalive_interval > 0

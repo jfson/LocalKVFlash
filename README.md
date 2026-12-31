@@ -9,7 +9,7 @@
 Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD space as instant memory headroom so 16GB/24GB laptops smoothly run big open-source models while your browser, editor, and daily apps stay fast — and frees 100% of that space the moment you close it.
 
 <p>
-  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.3.3-111111?style=flat-square" alt="Release v0.3.3"></a>
+  <a href="https://github.com/jfson/LocalKVFlash/releases"><img src="https://img.shields.io/badge/release-v0.4.0-111111?style=flat-square" alt="Release v0.4.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20(MLX)%20%7C%20Windows%20%7C%20Linux-111111?style=flat-square" alt="Platforms">
   <img src="https://img.shields.io/badge/weight%20drift-0.000000-111111?style=flat-square" alt="0 Weight Drift">
@@ -19,7 +19,12 @@ Run local AI without slowing down your computer. LocalKVFlash borrows spare SSD 
 **English** · [简体中文](README_CN.md) · [Website](https://jfson.github.io/LocalKVFlash/) · [SDK (`sdk/`)](sdk/) · [Desktop App (`app/`)](app/) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 <br/>
-<img src="https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/hf-chart-overview.png" alt="LocalKVFlash Real-Machine Benchmark Telemetry vs LM Studio (16GB–48GB+ MLX & GGUF)" width="900" />
+<a href="https://jfson.github.io/LocalKVFlash/#live-demo">
+  <img src="https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/localkvflash-v040-cover-en.png" alt="LocalKVFlash 60s Live Coding Benchmark: Standard MLX OFF (39.4 tok/s) vs LocalKVFlash ON (117.4 tok/s) on Qwen4-35B-A3B" width="900" />
+</a>
+
+<sub><b>60s Live Coding Benchmark (Qwen4-35B-A3B · Apple M4 Pro 48 GB · Isolated Sequential Runs):</b> <code>2.16×</code> Overall (<code>4,861 vs 2,247 tok</code>) · <code>121.5 tok/s</code> Peak (<code>2.61×</code>) · <code>-11.67 GB</code> Physical RAM · <code>-51%</code> CPU<br/>
+▶ <a href="https://jfson.github.io/LocalKVFlash/#live-demo"><b>Watch 60s Interactive Video (Official Site)</b></a> · <a href="https://jfson.github.io/LocalKVFlash/media/localkvflash-v040-coding-benchmark-en.mp4">Direct MP4 (EN)</a> · <a href="https://jfson.github.io/LocalKVFlash/media/localkvflash-v040-coding-benchmark-cn.mp4">中文版视频 (CN)</a> · <a href="https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/localkvflash-v040-coding-benchmark-en.png">60s Telemetry Chart</a></sub>
 
 </div>
 
@@ -90,6 +95,10 @@ console.log(res.choices[0].message.content, res.lkvf);
 ## Core Benchmarks (Apple M4 Pro 48GB · HTTP API)
 
 <p align="center">
+  <img src="https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/hf-chart-overview.png" alt="LocalKVFlash Real-Machine Benchmark Telemetry vs LM Studio (16GB–48GB+ MLX & GGUF)" width="880" />
+</p>
+
+<p align="center">
   <img src="https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/benchmarks-preview.png" alt="LocalKVFlash 16GB-48GB+ Unified Memory & Speed Benchmarks" width="840" />
 </p>
 
@@ -156,9 +165,9 @@ Auto-probed per model across **Qwen, DeepSeek, MiniMax, GLM, Gemma, Llama** (100
 
 | Version | Platform | Artifact | Install |
 | :--- | :--- | :--- | :--- |
-| **v0.3.3** | **macOS Apple Silicon** | [`LocalKVFlash-0.3.3-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3) | Drag to `/Applications` |
-| **v0.3.3** | **Windows 10 / 11** | [`LocalKVFlash-0.3.3-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3) | Run `launch_localkvflash.ps1` |
-| **v0.3.3** | **Linux x64 / arm64** | [`LocalKVFlash-0.3.3-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3) | Run `./install_linux.sh` |
-| **v0.3.3** | **Python SDK & npm CLI** | [`localkvflash-0.3.3` (`.whl` / `.tgz`)](https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3) | `npx localkvflash` / `pip install` |
+| **v0.4.0** | **macOS Apple Silicon** | [`LocalKVFlash-0.4.0-macos-arm64.dmg`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0) | Drag to `/Applications` |
+| **v0.4.0** | **Windows 10 / 11** | [`LocalKVFlash-0.4.0-windows.zip`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0) | Run `launch_localkvflash.ps1` |
+| **v0.4.0** | **Linux x64 / arm64** | [`LocalKVFlash-0.4.0-linux.tar.gz`](https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0) | Run `./install_linux.sh` |
+| **v0.4.0** | **Python SDK & npm CLI** | [`localkvflash-0.4.0` (`.whl` / `.tgz`)](https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0) | `npx localkvflash` / `pip install` |
 
 MIT © [Jfson Sun](https://github.com/jfson)

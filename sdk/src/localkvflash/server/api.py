@@ -50,6 +50,13 @@ from localkvflash.server.agent_adapters import (
     parse_gemini_request,
     parse_responses_request,
 )
+from localkvflash.server.reasoning_parser import (
+    ReasoningStreamSplitter,
+    ReasoningTagSpec,
+    detect_prompt_open_reasoning_spec,
+    extract_reasoning,
+    resolve_thinking_controls,
+)
 from localkvflash.server.tool_parser import (
     StopSequenceFilter,
     apply_stop_sequences,
@@ -80,6 +87,28 @@ _FORBIDDEN_CACHE_DIRS = {
 }
 _TOOL_TAG_PREFIXES = ("<tool_call", "[TOOL_CALLS", "<|python_tag", "<|call:")
 _SSE_KEEPALIVE = object()
+
+
+def _detect_open_reasoning_spec(
+    be: CacheBackend,
+    prompt_tokens: Sequence[int],
+) -> Optional[ReasoningTagSpec]:
+    """Detect whether the rendered prompt ends with an unclosed reasoning open tag.
+
+    Some chat templates (e.g. Qwen3 / Gemma 4 with thinking enabled) append
+    ``<think>\\n`` or ``<|channel>thought\\n`` at the end of ``add_generation_prompt``
+    so the model emits reasoning text directly without repeating the open marker.
+    """
+    if not prompt_tokens or not hasattr(be, "decode_tokens"):
+        return None
+    try:
+        tail_ids = list(prompt_tokens[-32:])
+        tail_text = be.decode_tokens(tail_ids)
+        if not isinstance(tail_text, str) or not tail_text:
+            return None
+        return detect_prompt_open_reasoning_spec(tail_text)
+    except Exception:
+        return None
 
 
 def _sse_keepalive_seconds() -> float:
@@ -139,6 +168,9 @@ class ChatCompletionRequest(BaseModel):
     seed: Optional[int] = None
     session_id: Optional[str] = None
     prompt_cache_key: Optional[str] = None
+    chat_template_kwargs: Optional[dict[str, Any]] = None
+    enable_thinking: Optional[bool] = None
+    reasoning_effort: Optional[str] = None
 
 
 class CompletionRequest(BaseModel):
@@ -246,12 +278,18 @@ def _encode_messages_safe(
     *,
     add_generation_prompt: bool = True,
     tools: Optional[Sequence[dict[str, Any]]] = None,
+    chat_template_kwargs: Optional[dict[str, Any]] = None,
 ) -> list[int]:
     sig = inspect.signature(be.encode_messages)
+    kwargs: dict[str, Any] = {"add_generation_prompt": add_generation_prompt}
+    eff_msgs: Sequence[dict[str, Any]] = messages
     if "tools" in sig.parameters:
-        return be.encode_messages(messages, add_generation_prompt=add_generation_prompt, tools=tools)
-    eff_msgs = inject_tools_fallback_prompt(messages, tools) if tools else list(messages)
-    return be.encode_messages(eff_msgs, add_generation_prompt=add_generation_prompt)
+        kwargs["tools"] = tools
+    elif tools:
+        eff_msgs = inject_tools_fallback_prompt(messages, tools)
+    if "chat_template_kwargs" in sig.parameters and chat_template_kwargs:
+        kwargs["chat_template_kwargs"] = chat_template_kwargs
+    return be.encode_messages(eff_msgs, **kwargs)
 
 
 def _derive_title(messages: Sequence[dict[str, str]]) -> str:
@@ -360,11 +398,16 @@ def create_app(
         prompt_tokens: Sequence[int],
         tools: Optional[Sequence[dict[str, Any]]] = None,
         explicit_msg_indices: Optional[Sequence[int]] = None,
+        chat_template_kwargs: Optional[dict[str, Any]] = None,
     ) -> list[int]:
         """Return multi-level semantic prefix token boundaries for Agent KV sharing."""
         return compute_prefix_boundaries(
             encode_fn=lambda msgs, add_generation_prompt=False, tools=None: _encode_messages_safe(
-                be, msgs, add_generation_prompt=add_generation_prompt, tools=tools
+                be,
+                msgs,
+                add_generation_prompt=add_generation_prompt,
+                tools=tools,
+                chat_template_kwargs=chat_template_kwargs,
             ),
             messages=msg_dicts,
             prompt_tokens=prompt_tokens,
@@ -593,13 +636,27 @@ def create_app(
         eff_msgs, eff_tools, allowed_tool_names = prepare_tools_for_prompt(
             msg_dicts, req.tools, req.tool_choice
         )
+        tmpl_kwargs = resolve_thinking_controls(
+            chat_template_kwargs=req.chat_template_kwargs,
+            enable_thinking=req.enable_thinking,
+            reasoning_effort=req.reasoning_effort,
+        )
         prompt_tokens = _encode_messages_safe(
-            be, eff_msgs, add_generation_prompt=True, tools=eff_tools
+            be,
+            eff_msgs,
+            add_generation_prompt=True,
+            tools=eff_tools,
+            chat_template_kwargs=tmpl_kwargs or None,
         )
         prefix_bounds = _compute_prefix_boundaries(
-            be, eff_msgs, prompt_tokens, tools=eff_tools
+            be,
+            eff_msgs,
+            prompt_tokens,
+            tools=eff_tools,
+            chat_template_kwargs=tmpl_kwargs or None,
         )
         sys_prefix_boundary = prefix_bounds[0] if prefix_bounds else 0
+        open_reasoning_spec = _detect_open_reasoning_spec(be, prompt_tokens)
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
         active_accel = str(rt.accelerator_info().get("mode", "none"))
@@ -628,6 +685,7 @@ def create_app(
 
             async def _event_stream():
                 stop_filter = StopSequenceFilter(stops)
+                reasoning_splitter = ReasoningStreamSplitter(initial_open_spec=open_reasoning_spec)
                 emitted_text: list[str] = []
                 pending_text = ""
                 capturing_tool = force_tool_buffer
@@ -679,6 +737,17 @@ def create_app(
                         out_events.append(_emit_delta({"content": emit}))
                     return out_events
 
+                def _route_split_events(split_events: list[tuple[str, str]]) -> list[str]:
+                    out_events: list[str] = []
+                    for kind, seg in split_events:
+                        if not seg:
+                            continue
+                        if kind == "reasoning":
+                            out_events.append(_emit_delta({"reasoning_content": seg}))
+                        else:
+                            out_events.extend(_consume_safe_text(seg))
+                    return out_events
+
                 async for item in rt.stream_generation_async(
                     be,
                     disconnect_check=request.is_disconnected,
@@ -704,7 +773,7 @@ def create_app(
                         est_decode_chunks += 1
                         safe_chunk, hit_stop = stop_filter.push(chunk)
                         if safe_chunk:
-                            for ev in _consume_safe_text(safe_chunk):
+                            for ev in _route_split_events(reasoning_splitter.push(safe_chunk)):
                                 yield ev
                         if hit_stop:
                             break
@@ -713,8 +782,10 @@ def create_app(
 
                 tail = stop_filter.flush()
                 if tail:
-                    for ev in _consume_safe_text(tail):
+                    for ev in _route_split_events(reasoning_splitter.push(tail)):
                         yield ev
+                for ev in _route_split_events(reasoning_splitter.flush()):
+                    yield ev
 
                 parsed_tool_calls: list[dict[str, Any]] = []
                 if eff_tools and capturing_tool:
@@ -806,6 +877,7 @@ def create_app(
             prefix_boundaries=prefix_bounds,
         )
         text, _ = apply_stop_sequences(result.text, stops)
+        reasoning_text, text = extract_reasoning(text, implicit_open_spec=open_reasoning_spec)
         tool_calls: list[dict[str, Any]] = []
         if eff_tools:
             clean_text, tool_calls = extract_tool_calls(text, allowed_tool_names)
@@ -816,6 +888,8 @@ def create_app(
             "role": "assistant",
             "content": text if (text or not tool_calls) else None,
         }
+        if reasoning_text:
+            assistant_msg["reasoning_content"] = reasoning_text
         if tool_calls:
             assistant_msg["tool_calls"] = tool_calls
         finish_reason = "tool_calls" if tool_calls else "stop"
@@ -883,13 +957,27 @@ def create_app(
             header_session_id=x_session_id or x_codex_session_id,
         )
         title = _derive_title(msg_dicts)
+        resp_tmpl_kwargs = resolve_thinking_controls(
+            chat_template_kwargs=parsed.get("chat_template_kwargs"),
+            enable_thinking=parsed.get("enable_thinking"),
+            reasoning_effort=parsed.get("reasoning_effort"),
+        )
         prompt_tokens = _encode_messages_safe(
-            be, eff_msgs, add_generation_prompt=True, tools=eff_tools
+            be,
+            eff_msgs,
+            add_generation_prompt=True,
+            tools=eff_tools,
+            chat_template_kwargs=resp_tmpl_kwargs or None,
         )
         prefix_bounds = _compute_prefix_boundaries(
-            be, eff_msgs, prompt_tokens, tools=eff_tools
+            be,
+            eff_msgs,
+            prompt_tokens,
+            tools=eff_tools,
+            chat_template_kwargs=resp_tmpl_kwargs or None,
         )
         sys_prefix_boundary = prefix_bounds[0] if prefix_bounds else 0
+        open_reasoning_spec = _detect_open_reasoning_spec(be, prompt_tokens)
         response_id = f"resp_{uuid.uuid4().hex[:16]}"
         created = int(time.time())
         active_accel = str(rt.accelerator_info().get("mode", "none"))
@@ -922,10 +1010,12 @@ def create_app(
                 msg_started = False
                 output_index = 0
                 emitted_text: list[str] = []
+                reasoning_parts: list[str] = []
                 pending_text = ""
                 capturing_tool = force_tool_buffer
                 tool_buf_parts: list[str] = []
                 stop_filter = StopSequenceFilter(stops)
+                reasoning_splitter = ReasoningStreamSplitter(initial_open_spec=open_reasoning_spec)
                 final_metrics: Optional[GenerationMetrics] = None
                 est_tokens = 0
 
@@ -1032,8 +1122,12 @@ def create_app(
                         est_tokens += 1
                         safe_chunk, hit_stop = stop_filter.push(chunk)
                         if safe_chunk:
-                            for ev in _consume_seg(safe_chunk):
-                                yield ev
+                            for kind, seg in reasoning_splitter.push(safe_chunk):
+                                if kind == "reasoning":
+                                    reasoning_parts.append(seg)
+                                else:
+                                    for ev in _consume_seg(seg):
+                                        yield ev
                         if hit_stop:
                             break
                     if metrics is not None:
@@ -1041,8 +1135,18 @@ def create_app(
 
                 tail = stop_filter.flush()
                 if tail:
-                    for ev in _consume_seg(tail):
-                        yield ev
+                    for kind, seg in reasoning_splitter.push(tail):
+                        if kind == "reasoning":
+                            reasoning_parts.append(seg)
+                        else:
+                            for ev in _consume_seg(seg):
+                                yield ev
+                for kind, seg in reasoning_splitter.flush():
+                    if kind == "reasoning":
+                        reasoning_parts.append(seg)
+                    else:
+                        for ev in _consume_seg(seg):
+                            yield ev
 
                 parsed_tool_calls: list[dict[str, Any]] = []
                 if eff_tools and capturing_tool:
@@ -1166,6 +1270,7 @@ def create_app(
                     output_tokens=out_toks,
                     cached_tokens=cached_toks,
                     status="completed",
+                    reasoning_text="".join(reasoning_parts).strip(),
                     lkvf_meta=lkvf_m,
                 )
                 yield format_sse_event("response.completed", {"type": "response.completed", "response": done_resp})
@@ -1194,6 +1299,7 @@ def create_app(
             prefix_boundaries=prefix_bounds,
         )
         text, _ = apply_stop_sequences(res.text, stops)
+        reasoning_text, text = extract_reasoning(text, implicit_open_spec=open_reasoning_spec)
         tool_calls: list[dict[str, Any]] = []
         if eff_tools:
             clean_text, tool_calls = extract_tool_calls(text, allowed_tool_names)
@@ -1218,6 +1324,7 @@ def create_app(
                 input_tokens=m.total_prompt_tokens,
                 output_tokens=m.decode_tokens,
                 cached_tokens=m.matched_tokens,
+                reasoning_text=reasoning_text,
                 lkvf_meta=_build_lkvf_meta(m, active_accel=active_accel, include_bytes=True),
             ),
             headers={"X-LKVF-Accelerator": m.accelerator_mode or active_accel},
@@ -1259,8 +1366,17 @@ def create_app(
             header_session_id=x_session_id,
         )
         title = _derive_title(msg_dicts)
+        anth_tmpl_kwargs = resolve_thinking_controls(
+            chat_template_kwargs=parsed.get("chat_template_kwargs"),
+            enable_thinking=parsed.get("enable_thinking"),
+            anthropic_thinking=parsed.get("thinking"),
+        )
         prompt_tokens = _encode_messages_safe(
-            be, eff_msgs, add_generation_prompt=True, tools=eff_tools
+            be,
+            eff_msgs,
+            add_generation_prompt=True,
+            tools=eff_tools,
+            chat_template_kwargs=anth_tmpl_kwargs or None,
         )
         prefix_bounds = _compute_prefix_boundaries(
             be,
@@ -1268,8 +1384,10 @@ def create_app(
             prompt_tokens,
             tools=eff_tools,
             explicit_msg_indices=parsed["cache_breakpoint_indices"],
+            chat_template_kwargs=anth_tmpl_kwargs or None,
         )
         sys_prefix_boundary = prefix_bounds[0] if prefix_bounds else 0
+        open_reasoning_spec = _detect_open_reasoning_spec(be, prompt_tokens)
         msg_id = f"msg_{uuid.uuid4().hex[:16]}"
         active_accel = str(rt.accelerator_info().get("mode", "none"))
 
@@ -1306,21 +1424,70 @@ def create_app(
                 )
 
                 block_index = 0
+                thinking_block_open = False
                 text_block_open = False
                 emitted_text: list[str] = []
                 pending_text = ""
                 capturing_tool = force_tool_buffer
                 tool_buf_parts: list[str] = []
                 stop_filter = StopSequenceFilter(stops)
+                reasoning_splitter = ReasoningStreamSplitter(initial_open_spec=open_reasoning_spec)
                 hit_stop_seq = False
                 final_metrics: Optional[GenerationMetrics] = None
                 est_tokens = 0
 
-                def _emit_text(seg: str) -> list[str]:
-                    nonlocal text_block_open
+                def _emit_thinking(seg: str) -> list[str]:
+                    nonlocal thinking_block_open, text_block_open, block_index
                     evts: list[str] = []
                     if not seg:
                         return evts
+                    if text_block_open:
+                        evts.append(
+                            format_sse_event(
+                                "content_block_stop",
+                                {"type": "content_block_stop", "index": block_index},
+                            )
+                        )
+                        text_block_open = False
+                        block_index += 1
+                    if not thinking_block_open:
+                        thinking_block_open = True
+                        evts.append(
+                            format_sse_event(
+                                "content_block_start",
+                                {
+                                    "type": "content_block_start",
+                                    "index": block_index,
+                                    "content_block": {"type": "thinking", "thinking": ""},
+                                },
+                            )
+                        )
+                    evts.append(
+                        format_sse_event(
+                            "content_block_delta",
+                            {
+                                "type": "content_block_delta",
+                                "index": block_index,
+                                "delta": {"type": "thinking_delta", "thinking": seg},
+                            },
+                        )
+                    )
+                    return evts
+
+                def _emit_text(seg: str) -> list[str]:
+                    nonlocal text_block_open, thinking_block_open, block_index
+                    evts: list[str] = []
+                    if not seg:
+                        return evts
+                    if thinking_block_open:
+                        evts.append(
+                            format_sse_event(
+                                "content_block_stop",
+                                {"type": "content_block_stop", "index": block_index},
+                            )
+                        )
+                        thinking_block_open = False
+                        block_index += 1
                     if not text_block_open:
                         text_block_open = True
                         evts.append(
@@ -1399,8 +1566,13 @@ def create_app(
                         est_tokens += 1
                         safe_chunk, hit_stop = stop_filter.push(chunk)
                         if safe_chunk:
-                            for ev in _consume_seg(safe_chunk):
-                                yield ev
+                            for kind, seg in reasoning_splitter.push(safe_chunk):
+                                if kind == "reasoning":
+                                    for ev in _emit_thinking(seg):
+                                        yield ev
+                                else:
+                                    for ev in _consume_seg(seg):
+                                        yield ev
                         if hit_stop:
                             hit_stop_seq = True
                             break
@@ -1409,8 +1581,20 @@ def create_app(
 
                 tail = stop_filter.flush()
                 if tail:
-                    for ev in _consume_seg(tail):
-                        yield ev
+                    for kind, seg in reasoning_splitter.push(tail):
+                        if kind == "reasoning":
+                            for ev in _emit_thinking(seg):
+                                yield ev
+                        else:
+                            for ev in _consume_seg(seg):
+                                yield ev
+                for kind, seg in reasoning_splitter.flush():
+                    if kind == "reasoning":
+                        for ev in _emit_thinking(seg):
+                            yield ev
+                    else:
+                        for ev in _consume_seg(seg):
+                            yield ev
 
                 parsed_tool_calls: list[dict[str, Any]] = []
                 if eff_tools and capturing_tool:
@@ -1427,6 +1611,12 @@ def create_app(
                     for ev in _emit_text(pending_text):
                         yield ev
 
+                if thinking_block_open:
+                    yield format_sse_event(
+                        "content_block_stop",
+                        {"type": "content_block_stop", "index": block_index},
+                    )
+                    block_index += 1
                 if text_block_open:
                     yield format_sse_event(
                         "content_block_stop",
@@ -1523,6 +1713,7 @@ def create_app(
             prefix_boundaries=prefix_bounds,
         )
         text, hit_stop = apply_stop_sequences(res.text, stops)
+        reasoning_text, text = extract_reasoning(text, implicit_open_spec=open_reasoning_spec)
         tool_calls: list[dict[str, Any]] = []
         if eff_tools:
             clean_text, tool_calls = extract_tool_calls(text, allowed_tool_names)
@@ -1549,6 +1740,7 @@ def create_app(
                 prefill_tokens=m.prefill_tokens,
                 hit_stop_sequence=hit_stop,
                 hit_max_tokens=(m.decode_tokens >= parsed["max_tokens"]),
+                reasoning_text=reasoning_text,
                 lkvf_meta=_build_lkvf_meta(m, active_accel=active_accel, include_bytes=True),
             ),
             headers={"X-LKVF-Accelerator": m.accelerator_mode or active_accel},
@@ -1605,8 +1797,16 @@ def create_app(
         eff_msgs, eff_tools, allowed_tool_names = prepare_tools_for_prompt(
             msg_dicts, parsed["tools"], parsed["tool_choice"]
         )
+        gem_tmpl_kwargs = resolve_thinking_controls(
+            chat_template_kwargs=parsed.get("chat_template_kwargs"),
+            enable_thinking=parsed.get("enable_thinking"),
+        )
         prompt_tokens = _encode_messages_safe(
-            be, eff_msgs, add_generation_prompt=True, tools=eff_tools
+            be,
+            eff_msgs,
+            add_generation_prompt=True,
+            tools=eff_tools,
+            chat_template_kwargs=gem_tmpl_kwargs or None,
         )
 
         if action == "countTokens":
@@ -1622,9 +1822,14 @@ def create_app(
         )
         title = _derive_title(msg_dicts)
         prefix_bounds = _compute_prefix_boundaries(
-            be, eff_msgs, prompt_tokens, tools=eff_tools
+            be,
+            eff_msgs,
+            prompt_tokens,
+            tools=eff_tools,
+            chat_template_kwargs=gem_tmpl_kwargs or None,
         )
         sys_prefix_boundary = prefix_bounds[0] if prefix_bounds else 0
+        open_reasoning_spec = _detect_open_reasoning_spec(be, prompt_tokens)
         response_id = f"gem_{uuid.uuid4().hex[:16]}"
         active_accel = str(rt.accelerator_info().get("mode", "none"))
 
@@ -1644,6 +1849,7 @@ def create_app(
                 capturing_tool = force_tool_buffer
                 tool_buf_parts: list[str] = []
                 stop_filter = StopSequenceFilter(stops)
+                reasoning_splitter = ReasoningStreamSplitter(initial_open_spec=open_reasoning_spec)
                 final_metrics: Optional[GenerationMetrics] = None
                 est_tokens = 0
                 emitted_json_chunks = 0
@@ -1656,6 +1862,16 @@ def create_app(
                     prefix = "[" if emitted_json_chunks == 0 else ","
                     emitted_json_chunks += 1
                     return f"{prefix}{raw_js}\n"
+
+                def _emit_thought(seg: str) -> list[str]:
+                    if not seg:
+                        return []
+                    chunk_obj = build_gemini_response(
+                        response_id=response_id,
+                        model=active_model,
+                        reasoning_text=seg,
+                    )
+                    return [_wrap_chunk(chunk_obj)]
 
                 def _emit_text(seg: str) -> list[str]:
                     if not seg:
@@ -1721,8 +1937,13 @@ def create_app(
                         est_tokens += 1
                         safe_chunk, hit_stop = stop_filter.push(chunk)
                         if safe_chunk:
-                            for ev in _consume_seg(safe_chunk):
-                                yield ev
+                            for kind, seg in reasoning_splitter.push(safe_chunk):
+                                if kind == "reasoning":
+                                    for ev in _emit_thought(seg):
+                                        yield ev
+                                else:
+                                    for ev in _consume_seg(seg):
+                                        yield ev
                         if hit_stop:
                             break
                     if metrics is not None:
@@ -1730,8 +1951,20 @@ def create_app(
 
                 tail = stop_filter.flush()
                 if tail:
-                    for ev in _consume_seg(tail):
-                        yield ev
+                    for kind, seg in reasoning_splitter.push(tail):
+                        if kind == "reasoning":
+                            for ev in _emit_thought(seg):
+                                yield ev
+                        else:
+                            for ev in _consume_seg(seg):
+                                yield ev
+                for kind, seg in reasoning_splitter.flush():
+                    if kind == "reasoning":
+                        for ev in _emit_thought(seg):
+                            yield ev
+                    else:
+                        for ev in _consume_seg(seg):
+                            yield ev
 
                 parsed_tool_calls: list[dict[str, Any]] = []
                 if eff_tools and capturing_tool:
@@ -1805,6 +2038,7 @@ def create_app(
             prefix_boundaries=prefix_bounds,
         )
         text, _ = apply_stop_sequences(res.text, stops)
+        reasoning_text, text = extract_reasoning(text, implicit_open_spec=open_reasoning_spec)
         tool_calls: list[dict[str, Any]] = []
         if eff_tools:
             clean_text, tool_calls = extract_tool_calls(text, allowed_tool_names)
@@ -1825,6 +2059,7 @@ def create_app(
                 response_id=response_id,
                 model=active_model,
                 text=text,
+                reasoning_text=reasoning_text,
                 tool_calls=tool_calls,
                 prompt_tokens=m.total_prompt_tokens,
                 output_tokens=m.decode_tokens,
@@ -1989,6 +2224,7 @@ def create_app(
         session_id = derive_auto_session_id(msg_dicts, header_session_id=x_session_id)
         title = _derive_title(msg_dicts)
         prompt_tokens = be.encode_messages(msg_dicts, add_generation_prompt=True)
+        open_reasoning_spec = _detect_open_reasoning_spec(be, prompt_tokens)
         opts = req.options or {}
         max_tokens = int(opts.get("num_predict", 512))
         temperature = float(opts.get("temperature", 0.0))
@@ -1998,6 +2234,8 @@ def create_app(
 
             async def _ndjson():
                 reply_chunks: list[str] = []
+                reasoning_splitter = ReasoningStreamSplitter(initial_open_spec=open_reasoning_spec)
+                final_metrics: Optional[GenerationMetrics] = None
                 async for chunk, metrics in rt.stream_generation_async(
                     be,
                     disconnect_check=request.is_disconnected,
@@ -2011,33 +2249,61 @@ def create_app(
                 ):
                     now_iso = datetime.now(timezone.utc).isoformat()
                     if chunk:
-                        reply_chunks.append(chunk)
-                        yield json.dumps(
-                            {
-                                "model": active_model,
-                                "created_at": now_iso,
-                                "message": {"role": "assistant", "content": chunk},
-                                "done": False,
-                            },
-                            ensure_ascii=False,
-                        ) + "\n"
+                        for kind, seg in reasoning_splitter.push(chunk):
+                            if not seg:
+                                continue
+                            if kind == "reasoning":
+                                msg_obj = {"role": "assistant", "content": "", "thinking": seg}
+                            else:
+                                reply_chunks.append(seg)
+                                msg_obj = {"role": "assistant", "content": seg}
+                            yield json.dumps(
+                                {
+                                    "model": active_model,
+                                    "created_at": now_iso,
+                                    "message": msg_obj,
+                                    "done": False,
+                                },
+                                ensure_ascii=False,
+                            ) + "\n"
                     if metrics is not None:
-                        _record_metrics(metrics, endpoint="/api/chat")
-                        rt.scheduler.index.replace_messages(
-                            session_id,
-                            list(msg_dicts) + [{"role": "assistant", "content": "".join(reply_chunks)}],
-                        )
-                        yield json.dumps(
-                            {
-                                "model": active_model,
-                                "created_at": now_iso,
-                                "message": {"role": "assistant", "content": ""},
-                                "done": True,
-                                "prompt_eval_count": metrics.total_prompt_tokens,
-                                "eval_count": metrics.decode_tokens,
-                            },
-                            ensure_ascii=False,
-                        ) + "\n"
+                        final_metrics = metrics
+                for kind, seg in reasoning_splitter.flush():
+                    if not seg:
+                        continue
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    if kind == "reasoning":
+                        msg_obj = {"role": "assistant", "content": "", "thinking": seg}
+                    else:
+                        reply_chunks.append(seg)
+                        msg_obj = {"role": "assistant", "content": seg}
+                    yield json.dumps(
+                        {
+                            "model": active_model,
+                            "created_at": now_iso,
+                            "message": msg_obj,
+                            "done": False,
+                        },
+                        ensure_ascii=False,
+                    ) + "\n"
+                if final_metrics is not None:
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    _record_metrics(final_metrics, endpoint="/api/chat")
+                    rt.scheduler.index.replace_messages(
+                        session_id,
+                        list(msg_dicts) + [{"role": "assistant", "content": "".join(reply_chunks)}],
+                    )
+                    yield json.dumps(
+                        {
+                            "model": active_model,
+                            "created_at": now_iso,
+                            "message": {"role": "assistant", "content": ""},
+                            "done": True,
+                            "prompt_eval_count": final_metrics.total_prompt_tokens,
+                            "eval_count": final_metrics.decode_tokens,
+                        },
+                        ensure_ascii=False,
+                    ) + "\n"
 
             return StreamingResponse(_ndjson(), media_type="application/x-ndjson")
 
@@ -2051,14 +2317,18 @@ def create_app(
             persist_after_turn=True,
             title=title,
         )
+        reasoning_text, clean_text = extract_reasoning(res.text, implicit_open_spec=open_reasoning_spec)
         _record_metrics(res.metrics, endpoint="/api/chat")
         rt.scheduler.index.replace_messages(
-            session_id, list(msg_dicts) + [{"role": "assistant", "content": res.text}]
+            session_id, list(msg_dicts) + [{"role": "assistant", "content": clean_text}]
         )
+        ollama_msg: dict[str, Any] = {"role": "assistant", "content": clean_text}
+        if reasoning_text:
+            ollama_msg["thinking"] = reasoning_text
         return {
             "model": active_model,
             "created_at": datetime.now(timezone.utc).isoformat(),
-            "message": {"role": "assistant", "content": res.text},
+            "message": ollama_msg,
             "done": True,
             "prompt_eval_count": res.metrics.total_prompt_tokens,
             "eval_count": res.metrics.decode_tokens,

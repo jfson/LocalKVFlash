@@ -34,6 +34,8 @@ except ImportError:  # Non-Apple-Silicon platforms (Windows / Linux GGUF)
     mx = None  # type: ignore[assignment]
 
 from localkvflash.backends.accelerators.governor import (
+    DEFAULT_THROUGHPUT_MEMORY,
+    DrafterThroughputMemory,
     SpeculationGovernor,
     SpeculationStats,
     rollback_caches,
@@ -398,6 +400,8 @@ class SpeculativeEngine:
         top_k: int = 0,
         min_p: float = 0.0,
         cancel_event: threading.Event | None = None,
+        throughput_memory: DrafterThroughputMemory | None = None,
+        memory_key: str | None = None,
     ) -> Iterator[int]:
         if max_tokens <= 0:
             return
@@ -422,6 +426,15 @@ class SpeculativeEngine:
             first_token=first_id,
         )
         governor = drafter.make_governor()
+        mem = throughput_memory if throughput_memory is not None else DEFAULT_THROUGHPUT_MEMORY
+        mem_key = (
+            memory_key or f"model:{id(target_model)}",
+            drafter.mode,
+            DrafterThroughputMemory.temp_bucket(temperature),
+        )
+        seeded_from_mem = mem.seed(mem_key, governor)
+        if seeded_from_mem and governor.baseline_tps > 0:
+            drafter._last_baseline_tps = governor.baseline_tps
 
         emitted = 1
         yield first_id
@@ -430,54 +443,7 @@ class SpeculativeEngine:
 
         current_token = first_id
 
-        # Optional 2-token wall-clock baseline calibration for heavy drafters
-        # (emits 2 real tokens via vanilla forward while measuring exact host ms/tok
-        #  so CostAwareGovernor knows the exact break-even speed on THIS hardware!)
-        if drafter.calibrate_baseline and (max_tokens - emitted) >= 6:
-            cal_dts: list[float] = []
-            for _ in range(2):
-                if (cancel_event is not None and cancel_event.is_set()) or emitted >= max_tokens:
-                    break
-                t_b0 = time.perf_counter()
-                inp = mx.array([[current_token]], dtype=mx.int32)
-                if tap_ids:
-                    lg, cap_h, _ = tap_target_layers(
-                        target_model, inp, target_cache, tap_ids, capture_rollback=False, **tap_opts
-                    )
-                    nxt_mx = sample_fn(lg)
-                    mx.eval(nxt_mx, *cap_h.values())
-                else:
-                    lg = target_model(inp, cache=target_cache)
-                    nxt_mx = sample_fn(lg)
-                    mx.eval(nxt_mx)
-                    cap_h = None
-                nxt_id = int(nxt_mx.item())
-                dt_b = time.perf_counter() - t_b0
-                cal_dts.append(dt_b)
-
-                drafter.stats.fallback_steps += 1
-                drafter.stats.tokens_emitted += 1
-                drafter.stats.fallback_seconds += dt_b
-                drafter.on_fallback_step(
-                    session, emitted_token=nxt_id, captured_hidden=cap_h, reanchored=False
-                )
-
-                emitted += 1
-                yield nxt_id
-                if nxt_id in eos_token_ids or emitted >= max_tokens:
-                    return
-                current_token = nxt_id
-
-            # Guard against a cold post-prefill shader-warmup spike on token 1 biasing baseline low
-            if len(cal_dts) == 2 and cal_dts[0] > cal_dts[1] * 1.25:
-                governor.record_baseline_step(cal_dts[1])
-                governor.record_baseline_step(cal_dts[1])
-            else:
-                for dt_c in cal_dts:
-                    governor.record_baseline_step(dt_c)
-            drafter._last_baseline_tps = governor.baseline_tps
-
-        # Pending async single-token future (used during pure fallback / cooldown)
+        # Pending async single-token future (used during pure fallback / cooldown / calibration)
         pending_async_tok: Any | None = None
         pending_async_t0: float = 0.0
 
@@ -487,6 +453,78 @@ class SpeculativeEngine:
             nxt = sample_fn(lg)
             mx.async_eval(nxt)
             return nxt, t0
+
+        # True vanilla async_eval baseline calibration (ZERO tap_target_layers overhead!).
+        # Measuring vanilla throughput with raw double-buffered `mx.async_eval` guarantees
+        # exact parity with vanilla decoding even on ultra-fast chips (e.g. M5 Max at 138+ tok/s)
+        # where synchronous tap_target_layers would otherwise distort baseline by 25-35%.
+        if (
+            drafter.calibrate_baseline
+            and not governor.has_baseline
+            and (max_tokens - emitted) >= 6
+        ):
+            cal_dts: list[float] = []
+            # Run 3 raw vanilla async_eval steps (step 0 warms Metal shaders; steps 1-2 measure true speed)
+            n_vanilla_cal = 3 if (max_tokens - emitted) >= 8 else 2
+            cal_next_mx, cal_t0 = _launch_single_async(current_token)
+            for c_idx in range(n_vanilla_cal):
+                if (cancel_event is not None and cancel_event.is_set()) or emitted >= max_tokens:
+                    break
+                nxt_id = int(cal_next_mx.item())
+                dt_b = time.perf_counter() - cal_t0
+                cal_dts.append(dt_b)
+
+                # Pipeline next vanilla calibration token BEFORE yielding (true double-buffering!)
+                if c_idx + 1 < n_vanilla_cal and nxt_id not in eos_token_ids and (emitted + 1) < max_tokens:
+                    cal_next_mx, cal_t0 = _launch_single_async(nxt_id)
+
+                drafter.stats.fallback_steps += 1
+                drafter.stats.tokens_emitted += 1
+                drafter.stats.fallback_seconds += dt_b
+                drafter.on_fallback_step(
+                    session, emitted_token=nxt_id, captured_hidden=None, reanchored=False
+                )
+
+                emitted += 1
+                current_token = nxt_id
+                yield nxt_id
+                if nxt_id in eos_token_ids or emitted >= max_tokens:
+                    return
+
+            # Drop cold shader-warmup step 0 when we have >=3 samples (or spiked step 0)
+            usable_dts = cal_dts[1:] if len(cal_dts) >= 3 else cal_dts
+            if len(usable_dts) == 2 and usable_dts[0] > usable_dts[1] * 1.25:
+                governor.record_baseline_step(usable_dts[1])
+                governor.record_baseline_step(usable_dts[1])
+            else:
+                for dt_c in usable_dts:
+                    governor.record_baseline_step(dt_c)
+            drafter._last_baseline_tps = governor.baseline_tps
+
+            # Re-anchor hidden-dependent drafters on 1 tapped step (NOT counted into baseline_tps!)
+            if tap_ids and emitted < max_tokens and not (cancel_event is not None and cancel_event.is_set()):
+                t_a0 = time.perf_counter()
+                inp = mx.array([[current_token]], dtype=mx.int32)
+                lg, cap_h, _ = tap_target_layers(
+                    target_model, inp, target_cache, tap_ids, capture_rollback=False, **tap_opts
+                )
+                nxt_mx = sample_fn(lg)
+                mx.eval(nxt_mx, *cap_h.values())
+                nxt_id = int(nxt_mx.item())
+                dt_a = time.perf_counter() - t_a0
+
+                drafter.stats.fallback_steps += 1
+                drafter.stats.tokens_emitted += 1
+                drafter.stats.fallback_seconds += dt_a
+                drafter.on_fallback_step(
+                    session, emitted_token=nxt_id, captured_hidden=cap_h, reanchored=True
+                )
+
+                emitted += 1
+                current_token = nxt_id
+                yield nxt_id
+                if nxt_id in eos_token_ids or emitted >= max_tokens:
+                    return
 
         def _should_pipeline_next_async(next_rem: int) -> bool:
             if next_rem < 1:
@@ -503,197 +541,200 @@ class SpeculativeEngine:
                 return True
             return False
 
-        while emitted < max_tokens:
-            if cancel_event is not None and cancel_event.is_set():
-                break
-
-            remaining = max_tokens - emitted
-
-            # Case A: Consume an already-pipelined async_eval single-token future
-            if pending_async_tok is not None:
-                next_id = int(pending_async_tok.item())
-                dt_f = time.perf_counter() - pending_async_t0
-                pending_async_tok = None
-
-                if governor.in_cooldown:
-                    governor.tick_cooldown()
-                governor.record_baseline_step(dt_f)
-                drafter._last_baseline_tps = governor.baseline_tps
-                drafter.stats.fallback_steps += 1
-                drafter.stats.tokens_emitted += 1
-                drafter.stats.fallback_seconds += dt_f
-                drafter.on_fallback_step(
-                    session, emitted_token=next_id, captured_hidden=None, reanchored=False
-                )
-
-                emitted += 1
-                current_token = next_id
-                yield next_id
-                if next_id in eos_token_ids or emitted >= max_tokens:
+        turn_spec_steps = 0
+        try:
+            while emitted < max_tokens:
+                if cancel_event is not None and cancel_event.is_set():
                     break
 
-                if _should_pipeline_next_async(max_tokens - emitted):
-                    pending_async_tok, pending_async_t0 = _launch_single_async(current_token)
-                continue
+                remaining = max_tokens - emitted
 
-            # Case B: Re-anchor hidden-dependent drafters on their final cooldown step
-            if tap_ids and governor._cooldown_remaining == 1:
-                governor.tick_cooldown()
-                t_f0 = time.perf_counter()
-                inp = mx.array([[current_token]], dtype=mx.int32)
-                lg, cap_h, _ = tap_target_layers(
-                    target_model, inp, target_cache, tap_ids, capture_rollback=False, **tap_opts
-                )
-                nxt_mx = sample_fn(lg)
-                mx.eval(nxt_mx, *cap_h.values())
-                next_id = int(nxt_mx.item())
-                dt_f = time.perf_counter() - t_f0
+                # Case A: Consume an already-pipelined async_eval single-token future
+                if pending_async_tok is not None:
+                    next_id = int(pending_async_tok.item())
+                    dt_f = time.perf_counter() - pending_async_t0
+                    pending_async_tok = None
 
-                governor.record_baseline_step(dt_f)
-                drafter._last_baseline_tps = governor.baseline_tps
-                drafter.stats.fallback_steps += 1
-                drafter.stats.tokens_emitted += 1
-                drafter.stats.fallback_seconds += dt_f
-                drafter.on_fallback_step(
-                    session, emitted_token=next_id, captured_hidden=cap_h, reanchored=True
-                )
-
-                emitted += 1
-                current_token = next_id
-                yield next_id
-                if next_id in eos_token_ids or emitted >= max_tokens:
-                    break
-                continue
-
-            # Case C: Attempt speculative proposal if allowed by CostAwareGovernor
-            want_spec = remaining >= 2 and governor.should_speculate()
-            proposal = DraftProposal(tokens=[])
-            if want_spec:
-                max_k = min(governor.current_draft_len, remaining)
-                t_d0 = time.perf_counter()
-                propose_kwargs: dict[str, Any] = {
-                    "anchor_token": current_token,
-                    "max_k": max_k,
-                    "temperature": temperature,
-                    "top_p": top_p,
-                }
-                propose_params = inspect.signature(drafter.propose).parameters
-                if "top_k" in propose_params:
-                    propose_kwargs["top_k"] = top_k
-                if "min_p" in propose_params:
-                    propose_kwargs["min_p"] = min_p
-                try:
-                    proposal = drafter.propose(session, **propose_kwargs)
-                except Exception:
-                    proposal = DraftProposal(tokens=[])
-                if proposal.propose_seconds <= 0.0:
-                    proposal.propose_seconds = time.perf_counter() - t_d0
-
-            if proposal.tokens:
-                draft_tokens = proposal.tokens
-                verify_ids_list = [current_token] + draft_tokens
-                block_len = len(verify_ids_list)
-                verify_ids = mx.array([verify_ids_list], dtype=mx.int32)
-
-                # --- Stage 2: Target Batch Verify ---
-                t_v0 = time.perf_counter()
-                rotating_snaps = snapshot_rotating_caches(target_cache)
-                if tap_ids or is_qwen4:
-                    eff_tap = tap_ids if tap_ids else [0]
-                    target_logits, captured_h, rollback_traces = tap_target_layers(
-                        target_model,
-                        verify_ids,
-                        target_cache,
-                        eff_tap,
-                        capture_rollback=True,
-                        **tap_opts,
+                    if governor.in_cooldown:
+                        governor.tick_cooldown()
+                    governor.record_baseline_step(dt_f)
+                    drafter._last_baseline_tps = governor.baseline_tps
+                    drafter.stats.fallback_steps += 1
+                    drafter.stats.tokens_emitted += 1
+                    drafter.stats.fallback_seconds += dt_f
+                    drafter.on_fallback_step(
+                        session, emitted_token=next_id, captured_hidden=None, reanchored=False
                     )
-                else:
-                    target_logits = target_model(verify_ids, cache=target_cache)
-                    captured_h = {}
-                    rollback_traces = []
 
-                accepted, bonus_token = verify_and_accept_block(
-                    target_logits=target_logits,
-                    draft_tokens=draft_tokens,
-                    temperature=temperature,
-                    top_p=top_p,
-                    top_k=top_k,
-                    min_p=min_p,
-                    draft_probs=proposal.draft_probs,
-                )
-                verify_sec = time.perf_counter() - t_v0
-
-                # --- Stage 3: Exact Rollback & Drafter Commit ---
-                t_r0 = time.perf_counter()
-                committed_len = 1 + accepted
-                if block_len - committed_len > 0:
-                    rollback_caches(
-                        target_cache,
-                        committed_len=committed_len,
-                        block_len=block_len,
-                        rotating_snaps=rotating_snaps,
-                        qwen4_traces=rollback_traces,
-                    )
-                drafter.on_commit(
-                    session,
-                    verify_ids=verify_ids_list,
-                    committed_len=committed_len,
-                    bonus_token=bonus_token,
-                    captured_hidden=captured_h,
-                )
-                rollback_sec = time.perf_counter() - t_r0
-
-                # --- Stage 4: Wall-Clock Cost-Aware Governor & Telemetry ---
-                cycle_sec = proposal.propose_seconds + verify_sec + rollback_sec
-                prev_breaks = governor.circuit_breaks
-                governor.record(len(draft_tokens), accepted, step_seconds=cycle_sec)
-
-                drafter.stats.steps += 1
-                drafter.stats.draft_proposed += len(draft_tokens)
-                drafter.stats.draft_accepted += accepted
-                drafter.stats.tokens_emitted += committed_len
-                drafter.stats.draft_seconds += proposal.propose_seconds
-                drafter.stats.verify_seconds += verify_sec
-                drafter.stats.rollback_seconds += rollback_sec
-                if governor.circuit_breaks > prev_breaks:
-                    drafter.stats.circuit_breaks += governor.circuit_breaks - prev_breaks
-
-                # Emit confirmed tokens
-                confirmed = draft_tokens[:accepted] + [bonus_token]
-                stopped = False
-                for tok_id in confirmed:
-                    if emitted >= max_tokens:
-                        stopped = True
-                        break
                     emitted += 1
-                    yield tok_id
-                    if tok_id in eos_token_ids:
-                        stopped = True
+                    current_token = next_id
+                    yield next_id
+                    if next_id in eos_token_ids or emitted >= max_tokens:
                         break
-                if stopped:
-                    break
-                current_token = bonus_token
-            else:
-                # --- Single-Token Vanilla / Cooldown Fallback (starts double-buffered pipeline) ---
-                tok_mx, t_f0 = _launch_single_async(current_token)
-                next_id = int(tok_mx.item())
-                dt_f = time.perf_counter() - t_f0
 
-                governor.record_baseline_step(dt_f)
-                drafter._last_baseline_tps = governor.baseline_tps
-                drafter.stats.fallback_steps += 1
-                drafter.stats.tokens_emitted += 1
-                drafter.stats.fallback_seconds += dt_f
-                drafter.on_fallback_step(
-                    session, emitted_token=next_id, captured_hidden=None, reanchored=False
-                )
+                    if _should_pipeline_next_async(max_tokens - emitted):
+                        pending_async_tok, pending_async_t0 = _launch_single_async(current_token)
+                    continue
 
-                emitted += 1
-                current_token = next_id
-                yield next_id
-                if next_id in eos_token_ids or emitted >= max_tokens:
-                    break
+                # Case B: Re-anchor hidden-dependent drafters on their final cooldown step
+                if tap_ids and governor._cooldown_remaining == 1:
+                    governor.tick_cooldown()
+                    t_f0 = time.perf_counter()
+                    inp = mx.array([[current_token]], dtype=mx.int32)
+                    lg, cap_h, _ = tap_target_layers(
+                        target_model, inp, target_cache, tap_ids, capture_rollback=False, **tap_opts
+                    )
+                    nxt_mx = sample_fn(lg)
+                    mx.eval(nxt_mx, *cap_h.values())
+                    next_id = int(nxt_mx.item())
+                    dt_f = time.perf_counter() - t_f0
 
-                if _should_pipeline_next_async(max_tokens - emitted):
-                    pending_async_tok, pending_async_t0 = _launch_single_async(current_token)
+                    # Do NOT record tapped synchronous re-anchor latency into vanilla async_eval baseline EMA!
+                    drafter.stats.fallback_steps += 1
+                    drafter.stats.tokens_emitted += 1
+                    drafter.stats.fallback_seconds += dt_f
+                    drafter.on_fallback_step(
+                        session, emitted_token=next_id, captured_hidden=cap_h, reanchored=True
+                    )
+
+                    emitted += 1
+                    current_token = next_id
+                    yield next_id
+                    if next_id in eos_token_ids or emitted >= max_tokens:
+                        break
+                    continue
+
+                # Case C: Attempt speculative proposal if allowed by CostAwareGovernor
+                want_spec = remaining >= 2 and governor.should_speculate()
+                proposal = DraftProposal(tokens=[])
+                if want_spec:
+                    max_k = min(governor.current_draft_len, remaining)
+                    t_d0 = time.perf_counter()
+                    propose_kwargs: dict[str, Any] = {
+                        "anchor_token": current_token,
+                        "max_k": max_k,
+                        "temperature": temperature,
+                        "top_p": top_p,
+                    }
+                    propose_params = inspect.signature(drafter.propose).parameters
+                    if "top_k" in propose_params:
+                        propose_kwargs["top_k"] = top_k
+                    if "min_p" in propose_params:
+                        propose_kwargs["min_p"] = min_p
+                    try:
+                        proposal = drafter.propose(session, **propose_kwargs)
+                    except Exception:
+                        proposal = DraftProposal(tokens=[])
+                    if proposal.propose_seconds <= 0.0:
+                        proposal.propose_seconds = time.perf_counter() - t_d0
+
+                if proposal.tokens:
+                    draft_tokens = proposal.tokens
+                    verify_ids_list = [current_token] + draft_tokens
+                    block_len = len(verify_ids_list)
+                    verify_ids = mx.array([verify_ids_list], dtype=mx.int32)
+
+                    # --- Stage 2: Target Batch Verify ---
+                    t_v0 = time.perf_counter()
+                    rotating_snaps = snapshot_rotating_caches(target_cache)
+                    if tap_ids or is_qwen4:
+                        eff_tap = tap_ids if tap_ids else [0]
+                        target_logits, captured_h, rollback_traces = tap_target_layers(
+                            target_model,
+                            verify_ids,
+                            target_cache,
+                            eff_tap,
+                            capture_rollback=True,
+                            **tap_opts,
+                        )
+                    else:
+                        target_logits = target_model(verify_ids, cache=target_cache)
+                        captured_h = {}
+                        rollback_traces = []
+
+                    accepted, bonus_token = verify_and_accept_block(
+                        target_logits=target_logits,
+                        draft_tokens=draft_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                        top_k=top_k,
+                        min_p=min_p,
+                        draft_probs=proposal.draft_probs,
+                    )
+                    verify_sec = time.perf_counter() - t_v0
+
+                    # --- Stage 3: Exact Rollback & Drafter Commit ---
+                    t_r0 = time.perf_counter()
+                    committed_len = 1 + accepted
+                    if block_len - committed_len > 0:
+                        rollback_caches(
+                            target_cache,
+                            committed_len=committed_len,
+                            block_len=block_len,
+                            rotating_snaps=rotating_snaps,
+                            qwen4_traces=rollback_traces,
+                        )
+                    drafter.on_commit(
+                        session,
+                        verify_ids=verify_ids_list,
+                        committed_len=committed_len,
+                        bonus_token=bonus_token,
+                        captured_hidden=captured_h,
+                    )
+                    rollback_sec = time.perf_counter() - t_r0
+
+                    # --- Stage 4: Wall-Clock Cost-Aware Governor & Telemetry ---
+                    cycle_sec = proposal.propose_seconds + verify_sec + rollback_sec
+                    prev_breaks = governor.circuit_breaks
+                    governor.record(len(draft_tokens), accepted, step_seconds=cycle_sec)
+
+                    turn_spec_steps += 1
+                    drafter.stats.steps += 1
+                    drafter.stats.draft_proposed += len(draft_tokens)
+                    drafter.stats.draft_accepted += accepted
+                    drafter.stats.tokens_emitted += committed_len
+                    drafter.stats.draft_seconds += proposal.propose_seconds
+                    drafter.stats.verify_seconds += verify_sec
+                    drafter.stats.rollback_seconds += rollback_sec
+                    if governor.circuit_breaks > prev_breaks:
+                        drafter.stats.circuit_breaks += governor.circuit_breaks - prev_breaks
+
+                    # Emit confirmed tokens
+                    confirmed = draft_tokens[:accepted] + [bonus_token]
+                    stopped = False
+                    for tok_id in confirmed:
+                        if emitted >= max_tokens:
+                            stopped = True
+                            break
+                        emitted += 1
+                        yield tok_id
+                        if tok_id in eos_token_ids:
+                            stopped = True
+                            break
+                    if stopped:
+                        break
+                    current_token = bonus_token
+                else:
+                    # --- Single-Token Vanilla / Cooldown Fallback (starts double-buffered pipeline) ---
+                    tok_mx, t_f0 = _launch_single_async(current_token)
+                    next_id = int(tok_mx.item())
+                    dt_f = time.perf_counter() - t_f0
+
+                    # Do NOT record tapped synchronous re-anchor latency into vanilla async_eval baseline EMA!
+                    drafter.stats.fallback_steps += 1
+                    drafter.stats.tokens_emitted += 1
+                    drafter.stats.fallback_seconds += dt_f
+                    drafter.on_fallback_step(
+                        session, emitted_token=next_id, captured_hidden=None, reanchored=False
+                    )
+
+                    emitted += 1
+                    current_token = next_id
+                    yield next_id
+                    if next_id in eos_token_ids or emitted >= max_tokens:
+                        break
+
+                    if _should_pipeline_next_async(max_tokens - emitted):
+                        pending_async_tok, pending_async_t0 = _launch_single_async(current_token)
+        finally:
+            mem.update(mem_key, governor, had_spec_steps=(turn_spec_steps > 0))

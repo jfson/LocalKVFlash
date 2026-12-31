@@ -296,6 +296,9 @@ def parse_responses_request(body: dict[str, Any]) -> dict[str, Any]:
     stream = bool(body.get("stream", False))
     prompt_cache_key = body.get("prompt_cache_key") or body.get("previous_response_id") or body.get("session_id")
 
+    reasoning_obj = body.get("reasoning") if isinstance(body.get("reasoning"), dict) else {}
+    reasoning_effort = body.get("reasoning_effort") or reasoning_obj.get("effort")
+
     return {
         "messages": messages,
         "tools": tools,
@@ -307,6 +310,9 @@ def parse_responses_request(body: dict[str, Any]) -> dict[str, Any]:
         "stream": stream,
         "prompt_cache_key": str(prompt_cache_key) if prompt_cache_key else None,
         "stops": body.get("stop"),
+        "chat_template_kwargs": body.get("chat_template_kwargs") if isinstance(body.get("chat_template_kwargs"), dict) else None,
+        "enable_thinking": body.get("enable_thinking"),
+        "reasoning_effort": str(reasoning_effort) if reasoning_effort is not None else None,
     }
 
 
@@ -321,10 +327,20 @@ def build_responses_object(
     output_tokens: int,
     cached_tokens: int = 0,
     status: str = "completed",
+    reasoning_text: str = "",
     lkvf_meta: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Construct a standard OpenAI Responses API response object."""
     output_items: list[dict[str, Any]] = []
+    if reasoning_text:
+        output_items.append(
+            {
+                "id": f"rs_{uuid.uuid4().hex[:12]}",
+                "type": "reasoning",
+                "status": status,
+                "summary": [{"type": "summary_text", "text": reasoning_text}],
+            }
+        )
     if text or not tool_calls:
         output_items.append(
             {
@@ -552,6 +568,9 @@ def parse_anthropic_request(body: dict[str, Any]) -> dict[str, Any]:
         "stops": stops,
         "cache_breakpoint_indices": cache_breakpoint_indices,
         "session_hint": str(session_hint) if session_hint else None,
+        "thinking": body.get("thinking") if isinstance(body.get("thinking"), dict) else None,
+        "chat_template_kwargs": body.get("chat_template_kwargs") if isinstance(body.get("chat_template_kwargs"), dict) else None,
+        "enable_thinking": body.get("enable_thinking"),
     }
 
 
@@ -597,10 +616,13 @@ def build_anthropic_message(
     prefill_tokens: int = 0,
     hit_stop_sequence: bool = False,
     hit_max_tokens: bool = False,
+    reasoning_text: str = "",
     lkvf_meta: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Construct a standard Anthropic ``/v1/messages`` JSON response."""
     content_blocks: list[dict[str, Any]] = []
+    if reasoning_text:
+        content_blocks.append({"type": "thinking", "thinking": reasoning_text})
     if text or not tool_calls:
         content_blocks.append({"type": "text", "text": text})
     content_blocks.extend(openai_tool_calls_to_anthropic_blocks(tool_calls))
@@ -831,6 +853,21 @@ def parse_gemini_request(body: dict[str, Any]) -> dict[str, Any]:
     tools = _normalize_gemini_tools(body.get("tools"))
     tool_choice = _normalize_gemini_tool_choice(body.get("toolConfig") or body.get("tool_config"))
     session_hint = body.get("cachedContent") or body.get("cached_content") or body.get("session_id")
+    thinking_cfg = gen_cfg.get("thinkingConfig") or gen_cfg.get("thinking_config")
+    enable_thinking: Optional[bool] = body.get("enable_thinking")
+    if enable_thinking is None and isinstance(thinking_cfg, dict):
+        budget = thinking_cfg.get("thinkingBudget")
+        if budget is None:
+            budget = thinking_cfg.get("thinking_budget")
+        if budget is not None:
+            try:
+                enable_thinking = int(budget) > 0
+            except (TypeError, ValueError):
+                pass
+        elif "includeThoughts" in thinking_cfg or "include_thoughts" in thinking_cfg:
+            inc = thinking_cfg.get("includeThoughts", thinking_cfg.get("include_thoughts"))
+            if isinstance(inc, bool):
+                enable_thinking = inc
 
     return {
         "messages": messages,
@@ -842,6 +879,8 @@ def parse_gemini_request(body: dict[str, Any]) -> dict[str, Any]:
         "top_k": top_k,
         "stops": stops,
         "session_hint": str(session_hint) if session_hint else None,
+        "chat_template_kwargs": body.get("chat_template_kwargs") if isinstance(body.get("chat_template_kwargs"), dict) else None,
+        "enable_thinking": enable_thinking,
     }
 
 
@@ -879,6 +918,7 @@ def build_gemini_response(
     response_id: str,
     model: str,
     text: str = "",
+    reasoning_text: str = "",
     tool_calls: Sequence[dict[str, Any]] = (),
     prompt_tokens: Optional[int] = None,
     output_tokens: Optional[int] = None,
@@ -888,6 +928,8 @@ def build_gemini_response(
 ) -> dict[str, Any]:
     """Construct a standard Google Gemini ``GenerateContentResponse`` JSON object."""
     parts: list[dict[str, Any]] = []
+    if reasoning_text:
+        parts.append({"text": reasoning_text, "thought": True})
     if text:
         parts.append({"text": text})
     if tool_calls:

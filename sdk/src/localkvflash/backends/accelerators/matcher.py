@@ -237,32 +237,26 @@ def _load_manifest_entries() -> list[dict[str, Any]]:
 
 
 def detect_builtin_mtp(model_dir: Path) -> bool:
-    """Detect whether a target MLX model directory contains native MTP weights."""
+    """Detect whether a target MLX model directory contains native MTP / built-in drafter weights.
+
+    Single source of truth delegating structural weight discovery to ``mtp_loader.detect_standalone_mtp_spec``
+    so Qwen4 ``mtp.*``, DeepSeek/GLM ``nextn_predict_layers.*`` / ``eh_proj``, and Gemma 4
+    ``assistant.*`` / ``drafter.*`` layouts are discovered consistently across CLI, API, and Loader.
+    """
+    from localkvflash.backends.accelerators.mtp_loader import detect_standalone_mtp_spec
+
     cfg_path = model_dir / "config.json"
-    if not cfg_path.is_file():
-        return False
-    try:
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except Exception:
-        return False
-    tc = cfg.get("text_config", cfg)
-    num_mtp = int(
-        tc.get("num_nextn_predict_layers")
-        or tc.get("mtp_num_hidden_layers")
-        or cfg.get("num_nextn_predict_layers")
-        or 0
-    )
-    if num_mtp <= 0:
-        return False
-    # Verify MTP tensors are actually present in the safetensors weight index (not stripped)
-    idx_file = model_dir / "model.safetensors.index.json"
-    if idx_file.is_file():
+    base_layers: Optional[int] = None
+    if cfg_path.is_file():
         try:
-            wm = json.loads(idx_file.read_text(encoding="utf-8")).get("weight_map") or {}
-            return any("mtp" in k.lower() for k in wm.keys())
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            tc = cfg.get("text_config", cfg)
+            raw_l = tc.get("num_hidden_layers")
+            if raw_l is not None:
+                base_layers = int(raw_l)
         except Exception:
-            return False
-    return False
+            pass
+    return detect_standalone_mtp_spec(model_dir, base_num_layers=base_layers) is not None
 
 
 def is_eagle3_config(cfg: dict[str, Any]) -> bool:

@@ -900,7 +900,7 @@ class DFlash2Accelerator(Drafter):
             max_draft_len=max_k,
             max_consecutive_misses=6,
             cooldown_tokens=32,
-            max_cooldown_tokens=256,
+            max_cooldown_tokens=1024,
             min_throughput_ratio=0.96,
             throughput_window=5,
         )

@@ -40,12 +40,20 @@ logger = logging.getLogger(__name__)
 
 
 def find_native_mtp_modules(target_model: Any) -> list[Any]:
-    """Locate live built-in MTP head modules attached to ``target_model`` (if any)."""
+    """Locate live built-in MTP / drafter head modules attached to ``target_model`` (if any)."""
     inner, _, _ = _get_target_components(target_model)
     for owner in (target_model, inner, getattr(target_model, "language_model", None)):
         if owner is None:
             continue
-        for attr in ("mtp_layers", "nextn_predict_layers", "mtp"):
+        for attr in (
+            "mtp_layers",
+            "nextn_predict_layers",
+            "mtp",
+            "drafter_layers",
+            "drafter",
+            "draft_head",
+            "assistant",
+        ):
             mod = getattr(owner, attr, None)
             if mod is None:
                 continue

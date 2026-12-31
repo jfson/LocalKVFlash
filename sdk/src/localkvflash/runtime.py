@@ -211,6 +211,31 @@ class RuntimeController:
         if call_kwargs.get("top_p") is None and sig.parameters.get("top_p") is not None:
             if sig.parameters["top_p"].default is not None:
                 call_kwargs.pop("top_p", None)
+        batch_req = None
+        if (
+            getattr(be, "name", "") == "mlx"
+            and getattr(be, "model", None) is not None
+            and call_kwargs.get("prompt_tokens")
+        ):
+            from localkvflash.core.batch_scheduler import BatchedGenerationRequest
+
+            batch_req = BatchedGenerationRequest(
+                backend=be,
+                session_id=str(call_kwargs.get("session_id") or "default"),
+                prompt_tokens=[int(t) for t in call_kwargs["prompt_tokens"]],
+                max_tokens=int(call_kwargs.get("max_tokens", 256)),
+                temperature=call_kwargs.get("temperature"),
+                top_p=call_kwargs.get("top_p"),
+                top_k=call_kwargs.get("top_k"),
+                min_p=call_kwargs.get("min_p"),
+                persist_after_turn=bool(call_kwargs.get("persist_after_turn", True)),
+                title=str(call_kwargs.get("title") or ""),
+                prefix_boundary_tokens=int(call_kwargs.get("prefix_boundary_tokens", 0)),
+                prefix_boundaries=call_kwargs.get("prefix_boundaries"),
+                cancel_event=cancel_ev,
+                emit_fn=lambda _k, _p: None,
+            )
+
         try:
             bound = functools.partial(be.stream_generate, **call_kwargs)
             async for item in self.executor.stream_async(
@@ -219,6 +244,7 @@ class RuntimeController:
                 disconnect_check=disconnect_check,
                 keepalive_interval=keepalive_interval,
                 keepalive_sentinel=keepalive_sentinel,
+                batch_req=batch_req,
             ):
                 yield item
         finally:
@@ -230,7 +256,31 @@ class RuntimeController:
         be: CacheBackend,
         **kwargs: Any,
     ) -> Any:
-        """Run ``be.generate`` pinned on the single GPU worker thread without blocking ASGI."""
+        """Run generation pinned on the single GPU worker thread without blocking ASGI.
+
+        For MLX backends with ``prompt_tokens``, delegates through ``stream_generation_async``
+        so concurrent non-streaming requests (and mixed stream + non-stream requests)
+        automatically coalesce into Adaptive Continuous Batching while keeping concurrency=1
+        on the zero-overhead single-stream speculative path.
+        """
+        if (
+            getattr(be, "name", "") == "mlx"
+            and getattr(be, "model", None) is not None
+            and kwargs.get("prompt_tokens")
+        ):
+            from localkvflash.backends.base import GenerationMetrics, GenerationResult
+
+            chunks: list[str] = []
+            last_metrics: Optional[GenerationMetrics] = None
+            async for delta, metrics in self.stream_generation_async(be, **kwargs):
+                if delta:
+                    chunks.append(delta)
+                if metrics is not None:
+                    last_metrics = metrics
+            if last_metrics is None:
+                last_metrics = GenerationMetrics(session_id=str(kwargs.get("session_id") or "default"))
+            return GenerationResult(text="".join(chunks), token_ids=[], metrics=last_metrics)
+
         cancel_ev = self.begin_generation()
         sig = inspect.signature(be.generate)
         call_kwargs = dict(kwargs)

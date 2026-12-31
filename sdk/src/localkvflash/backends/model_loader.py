@@ -81,21 +81,48 @@ def diagnose_model_dependencies(
     missing: list[str] = []
     pip_pkgs: list[str] = []
 
+    mlx_lm_checked = available_mlx_models is not None
     if available_mlx_models is None:
         try:
             from mlx_lm import models as mlx_models
 
             available_mlx_models = {m.name for m in pkgutil.iter_modules(mlx_models.__path__)}
+            mlx_lm_checked = True
         except Exception:
             available_mlx_models = set()
+            mlx_lm_checked = False
 
-    # 1. Qwen4 experimental architecture requires mlx-lm git main (qwen4_exp module).
-    #    Note: we intentionally do NOT hard-block on `xgrammar` pre-flight because only
-    #    certain mlx-lm commits / checkpoints import it; runtime ImportError is caught
-    #    and formatted with an exact `pip install -U` hint via format_missing_dependency_error().
-    if model_type in ("qwen4_moe", "qwen4_exp"):
-        if "qwen4_exp" not in available_mlx_models:
-            missing.append("mlx-lm (git main with `qwen4_exp` module — not yet in PyPI mlx-lm<=0.32.2)")
+    # 1. Universal mlx-lm architecture module pre-flight (covers Qwen4, Gemma 4, and any future
+    #    unreleased model_type that lives only in mlx-lm git main and not yet in PyPI mlx-lm<=0.32.2).
+    if model_type and mlx_lm_checked:
+        remapping: dict[str, str] = {
+            "qwen4_moe": "qwen4_exp",
+            "qwen4_moe_text": "qwen4_exp",
+            "gemma4_text": "gemma4",
+            "gemma4_unified": "gemma4",
+        }
+        try:
+            from localkvflash.core.profiles import collect_mlx_remappings
+
+            for k, v in collect_mlx_remappings().items():
+                remapping.setdefault(k, v)
+        except Exception:
+            pass
+        try:
+            from mlx_lm import models as mlx_models
+
+            for k, v in (getattr(mlx_models, "MODEL_REMAPPING", {}) or {}).items():
+                remapping.setdefault(str(k), str(v))
+        except Exception:
+            pass
+
+        required_mod = remapping.get(model_type, model_type)
+        # Only flag when neither the raw model_type nor its remapped module exists in mlx_lm.models
+        if required_mod not in available_mlx_models and model_type not in available_mlx_models:
+            missing.append(
+                f"mlx-lm (git main with `{required_mod}` module for model_type=`{model_type}` "
+                "— not yet in PyPI mlx-lm<=0.32.2)"
+            )
             pip_pkgs.append("git+https://github.com/ml-explore/mlx-lm.git")
 
     # 2. Borrowed tiktoken tokenizer repos WITHOUT a HuggingFace `tokenizer.json`
@@ -298,57 +325,87 @@ def encode_messages_with_template(
     *,
     add_generation_prompt: bool = True,
     tools: Optional[Sequence[dict[str, Any]]] = None,
+    chat_template_kwargs: Optional[dict[str, Any]] = None,
     model_dir: Optional[Path] = None,
     encode_text_fn: Optional[Callable[[str], list[int]]] = None,
 ) -> list[int]:
-    """Render and tokenize chat messages via native Jinja2 template (never leaking ``user: / assistant:``)."""
+    """Render and tokenize chat messages via native Jinja2 template (never leaking ``user: / assistant:``).
+
+    Supports passing ``chat_template_kwargs`` (e.g. ``enable_thinking=False``, ``reasoning_effort``)
+    across Gemma 4, Qwen3/4, DeepSeek, GLM, and any HuggingFace/Jinja2 template.
+    """
     msg_list = normalize_messages_for_chat_template(messages)
     tmpl = ensure_tokenizer_chat_template(tokenizer, model_dir=model_dir)
+    extra_kwargs = dict(chat_template_kwargs or {})
 
     def _encode_str(s: str) -> list[int]:
         if encode_text_fn is not None:
             return encode_text_fn(s)
         return [int(x) for x in tokenizer.encode(s)]
 
-    if hasattr(tokenizer, "apply_chat_template") and tmpl:
-        if tools:
+    def _apply_template(cur_msgs: list[dict[str, Any]], cur_tools: Optional[Sequence[dict[str, Any]]]) -> Optional[list[int]]:
+        if not (hasattr(tokenizer, "apply_chat_template") and tmpl):
+            return None
+        call_kwargs: dict[str, Any] = {
+            "tokenize": True,
+            "add_generation_prompt": add_generation_prompt,
+        }
+        if cur_tools:
+            call_kwargs["tools"] = list(cur_tools)
+        if extra_kwargs:
+            # Try passing all extra kwargs first; gracefully retry with filtered/no extra kwargs if unsupported
             try:
-                ids = tokenizer.apply_chat_template(
-                    msg_list,
-                    tools=list(tools),
-                    tokenize=True,
-                    add_generation_prompt=add_generation_prompt,
-                )
-                if isinstance(ids, str):
-                    return _encode_str(ids)
-                return [int(x) for x in ids]
+                ids = tokenizer.apply_chat_template(cur_msgs, **call_kwargs, **extra_kwargs)
+                return _encode_str(ids) if isinstance(ids, str) else [int(x) for x in ids]
+            except TypeError:
+                # Filter to kwargs referenced in template text or drop unsupported ones
+                filtered = {k: v for k, v in extra_kwargs.items() if k in tmpl}
+                if filtered:
+                    try:
+                        ids = tokenizer.apply_chat_template(cur_msgs, **call_kwargs, **filtered)
+                        return _encode_str(ids) if isinstance(ids, str) else [int(x) for x in ids]
+                    except Exception:
+                        pass
             except Exception:
-                msg_list = inject_tools_fallback_prompt(msg_list, tools)
+                return None
         try:
-            ids = tokenizer.apply_chat_template(
-                msg_list,
-                tokenize=True,
-                add_generation_prompt=add_generation_prompt,
-            )
-            if isinstance(ids, str):
-                return _encode_str(ids)
-            return [int(x) for x in ids]
+            ids = tokenizer.apply_chat_template(cur_msgs, **call_kwargs)
+            return _encode_str(ids) if isinstance(ids, str) else [int(x) for x in ids]
         except Exception:
-            # Fallback: render chat_template directly with Jinja2 if wrapper's apply_chat_template failed
-            try:
-                from jinja2.sandbox import ImmutableSandboxedEnvironment
+            return None
 
-                env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
-                rendered = env.from_string(tmpl).render(
-                    messages=msg_list,
-                    tools=list(tools) if tools else None,
-                    add_generation_prompt=add_generation_prompt,
-                    bos_token=str(getattr(tokenizer, "bos_token", "") or ""),
-                    eos_token=str(getattr(tokenizer, "eos_token", "") or ""),
-                )
-                return _encode_str(str(rendered))
-            except Exception:
-                pass
+    def _render_jinja_fallback(cur_msgs: list[dict[str, Any]], cur_tools: Optional[Sequence[dict[str, Any]]]) -> Optional[list[int]]:
+        if not tmpl:
+            return None
+        try:
+            from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+            env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
+            render_ctx: dict[str, Any] = {
+                "messages": cur_msgs,
+                "tools": list(cur_tools) if cur_tools else None,
+                "add_generation_prompt": add_generation_prompt,
+                "bos_token": str(getattr(tokenizer, "bos_token", "") or ""),
+                "eos_token": str(getattr(tokenizer, "eos_token", "") or ""),
+            }
+            render_ctx.update(extra_kwargs)
+            rendered = env.from_string(tmpl).render(**render_ctx)
+            return _encode_str(str(rendered))
+        except Exception:
+            return None
+
+    if tmpl:
+        if tools:
+            res = _apply_template(msg_list, tools)
+            if res is not None:
+                return res
+            msg_list = inject_tools_fallback_prompt(msg_list, tools)
+        res = _apply_template(msg_list, None)
+        if res is not None:
+            return res
+        res = _render_jinja_fallback(msg_list, tools if not tools else None)
+        if res is not None:
+            return res
 
     # Plain-text fallback ONLY for base/non-chat models genuinely lacking any chat_template
     if tools:

@@ -8,7 +8,11 @@ with Claude Code, Cursor, Codex, Cline, Continue, and OpenAI SDKs:
   2. Llama 3.1 / 3.2 / 3.3: ``<|python_tag|>{"name": ..., "parameters": ...}``
   3. Mistral / Mixtral: ``[TOOL_CALLS] [{"name": ..., "arguments": ...}]``
   4. Gemma 4: ``<|call:func_name{...}|>``
-  5. Fenced/raw JSON matching an explicitly supplied tool name.
+  5. DeepSeek V3 / R1 / V3.2 / V4:
+     ``<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>name\n```json\n{...}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>``
+  6. GPT-OSS / OpenAI Harmony & Muse channels:
+     ``<|channel|>commentary to=functions.name <|constrain|>json<|message|>{...}<|call|>``
+  7. Fenced/raw JSON matching an explicitly supplied tool name.
 """
 
 from __future__ import annotations
@@ -252,6 +256,28 @@ _XML_PARAM_RE = re.compile(r"<parameter=([^\s>]+)>\s*(.*?)\s*</parameter>", re.D
 _PYTHON_TAG_RE = re.compile(r"<\|python_tag\|>\s*(\{.*\})", re.DOTALL)
 _MISTRAL_CALLS_RE = re.compile(r"\[TOOL_CALLS\]\s*(\[.*\])", re.DOTALL)
 _GEMMA_CALL_RE = re.compile(r"<\|call:([A-Za-z0-9_.-]+)(\{.*?\})\|>", re.DOTALL)
+_DEEPSEEK_WRAPPER_RE = re.compile(
+    r"<[|｜]tool[_▁]calls[_▁]begin[|｜]>(.*?)(?:<[|｜]tool[_▁]calls[_▁]end[|｜]>|$)",
+    re.DOTALL,
+)
+_DEEPSEEK_CALL_STD_RE = re.compile(
+    r"<[|｜]tool[_▁]call[_▁]begin[|｜]>\s*function\s*<[|｜]tool[_▁]sep[|｜]>\s*"
+    r"([A-Za-z0-9_.:/-]+)\s*(?:```(?:json)?\s*)?(\{.*?\})(?:\s*```)?\s*"
+    r"<[|｜]tool[_▁]call[_▁]end[|｜]>",
+    re.DOTALL,
+)
+_DEEPSEEK_CALL_COMPACT_RE = re.compile(
+    r"<[|｜]tool[_▁]call[_▁]begin[|｜]>\s*([A-Za-z0-9_.:/-]+)\s*<[|｜]tool[_▁]sep[|｜]>\s*"
+    r"(?:```(?:json)?\s*)?(\{.*?\})(?:\s*```)?\s*<[|｜]tool[_▁]call[_▁]end[|｜]>",
+    re.DOTALL,
+)
+_HARMONY_TOOL_CALL_RE = re.compile(
+    r"(?:<\|start\|>assistant\s*)?(?:<\|channel\|>[A-Za-z0-9_-]+\s+)?"
+    r"to=(?:functions|tools)\.([A-Za-z0-9_.:/-]+)"
+    r"(?:\s*<\|constrain\|>[A-Za-z0-9_-]+)?\s*<\|message\|>\s*"
+    r"(\{.*?\})\s*(?:<\|call\|>|<\|end\|>|<\|eom\|>|$)",
+    re.DOTALL,
+)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", re.DOTALL | re.IGNORECASE)
 
 
@@ -388,7 +414,55 @@ def extract_tool_calls(
             calls.append(_make_openai_call(fname, args))
             spans_to_strip.append((gm.start(), gm.end()))
 
-    # 5. Fenced or raw JSON ONLY when allowed_tool_names is explicitly known
+    # 5. DeepSeek V3 / R1 / V3.2 / V4 native <｜tool▁call▁begin｜>...<｜tool▁call▁end｜>
+    if not calls:
+        def _parse_ds_block(block_text: str) -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = []
+            for dm in _DEEPSEEK_CALL_STD_RE.finditer(block_text):
+                fname = dm.group(1).strip()
+                if allowed_tool_names and fname not in allowed_tool_names:
+                    continue
+                found.append(_make_openai_call(fname, dm.group(2)))
+            if not found:
+                for dm in _DEEPSEEK_CALL_COMPACT_RE.finditer(block_text):
+                    fname = dm.group(1).strip()
+                    if fname.lower() == "function":
+                        continue
+                    if allowed_tool_names and fname not in allowed_tool_names:
+                        continue
+                    found.append(_make_openai_call(fname, dm.group(2)))
+            return found
+
+        wrapper_matches = list(_DEEPSEEK_WRAPPER_RE.finditer(text))
+        if wrapper_matches:
+            for wm in wrapper_matches:
+                parsed_here = _parse_ds_block(wm.group(1))
+                if parsed_here:
+                    calls.extend(parsed_here)
+                    spans_to_strip.append((wm.start(), wm.end()))
+        else:
+            for pat, skip_fn in ((_DEEPSEEK_CALL_STD_RE, False), (_DEEPSEEK_CALL_COMPACT_RE, True)):
+                if calls:
+                    break
+                for dm in pat.finditer(text):
+                    fname = dm.group(1).strip()
+                    if skip_fn and fname.lower() == "function":
+                        continue
+                    if allowed_tool_names and fname not in allowed_tool_names:
+                        continue
+                    calls.append(_make_openai_call(fname, dm.group(2)))
+                    spans_to_strip.append((dm.start(), dm.end()))
+
+    # 6. GPT-OSS / OpenAI Harmony & Muse `to=functions.name<|message|>{...}<|call|>`
+    if not calls:
+        for hm in _HARMONY_TOOL_CALL_RE.finditer(text):
+            fname = hm.group(1).strip()
+            if allowed_tool_names and fname not in allowed_tool_names:
+                continue
+            calls.append(_make_openai_call(fname, hm.group(2)))
+            spans_to_strip.append((hm.start(), hm.end()))
+
+    # 7. Fenced or raw JSON ONLY when allowed_tool_names is explicitly known
     if not calls and allowed_tool_names:
         for fm in _FENCED_JSON_RE.finditer(text):
             try:

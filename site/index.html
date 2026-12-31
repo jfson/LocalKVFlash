@@ -1136,6 +1136,106 @@
       color: #f5f5f5;
     }
 
+    /* Core Live Video Showcase */
+    .video-stage {
+      border: 1px solid var(--border-strong);
+      background: #060913;
+      border-radius: 18px;
+      overflow: hidden;
+      margin-bottom: 20px;
+      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.42);
+    }
+
+    [data-theme="light"] .video-stage {
+      box-shadow: 0 22px 58px rgba(0, 0, 0, 0.14);
+    }
+
+    .video-frame {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #060913;
+    }
+
+    .video-frame video {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      background: #060913;
+    }
+
+    .video-meta-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 13px 18px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      background: #0b1120;
+      color: #a1a1aa;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+
+    .video-meta-bar strong {
+      color: #f4f4f5;
+    }
+
+    .video-meta-links {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .video-meta-links a {
+      color: #38bdf8;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .video-meta-links a:hover {
+      color: #ffffff;
+    }
+
+    .video-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+    }
+
+    .video-kpi {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+
+    .video-kpi .k {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--fg-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 6px;
+    }
+
+    .video-kpi .v {
+      font-family: var(--mono);
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 4px;
+    }
+
+    .video-kpi .s {
+      font-size: 12.5px;
+      color: var(--fg-secondary);
+    }
+
     @media (max-width: 960px) {
       .hero {
         grid-template-columns: 1fr;
@@ -1160,13 +1260,16 @@
       .dl-grid {
         grid-template-columns: repeat(2, 1fr);
       }
+      .video-kpi-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
       .nav-links {
         display: none;
       }
     }
 
     @media (max-width: 620px) {
-      .grid-2, .grid-3, .dl-grid, .repo-split, .tier-metrics {
+      .grid-2, .grid-3, .dl-grid, .repo-split, .tier-metrics, .video-kpi-grid {
         grid-template-columns: 1fr;
       }
       .console-stats-grid {
@@ -1208,10 +1311,11 @@
           <svg><use href="#koi-mark"></use></svg>
         </span>
         <span>LocalKVFlash</span>
-        <span class="version-tag">v0.3.3</span>
+        <span class="version-tag">v0.4.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
+        <a href="#live-demo" data-i18n="nav.demo">Live Demo</a>
         <a href="#benchmarks" data-i18n="nav.bench">Benchmarks</a>
         <a href="#architecture" data-i18n="nav.arch">Architecture</a>
         <a href="#accelerators" data-i18n="nav.accel">Accelerators</a>
@@ -1251,7 +1355,7 @@
         </p>
 
         <div class="hero-ctas">
-          <a class="btn-primary" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3" target="_blank" rel="noopener">
+          <a class="btn-primary" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0" target="_blank" rel="noopener">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span data-i18n="hero.ctaApp">Download Desktop App</span>
           </a>
@@ -1377,11 +1481,66 @@
       </div>
     </section>
 
+    <!-- Core 60s Live Coding Comparison Video -->
+    <section id="live-demo" class="block">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker" data-i18n="demo.kicker">01 / 60s Live Coding Benchmark</div>
+          <h2 class="section-title" data-i18n="demo.title">Standard MLX (OFF) vs LocalKVFlash (ON)</h2>
+          <p class="section-note" style="margin-top:8px;" data-i18n="demo.note">
+            Two isolated sequential 60-second coding-edit runs on the exact same Apple M4 Pro 48 GB (zero CPU contention), rendered side-by-side from raw exported telemetry.
+          </p>
+        </div>
+        <div class="tier-switcher" role="tablist" aria-label="Video Language">
+          <button class="tier-btn video-lang-btn active" data-vlang="en" type="button">English</button>
+          <button class="tier-btn video-lang-btn" data-vlang="zh" type="button">中文版</button>
+        </div>
+      </div>
+
+      <div class="video-stage">
+        <div class="video-frame">
+          <video id="promo-video" controls playsinline preload="metadata" poster="media/localkvflash-v040-cover-en.png">
+            <source id="promo-video-src" src="media/localkvflash-v040-coding-benchmark-en.mp4" type="video/mp4" />
+          </video>
+        </div>
+        <div class="video-meta-bar">
+          <span data-i18n="demo.cap">Qwen4-35B-A3B-QAT-5.2bit · Apple M4 Pro 48 GB · Peak gap frame t=45.2s (117.4 vs 39.4 tok/s)</span>
+          <div class="video-meta-links">
+            <strong>ISOLATED SEQUENTIAL RUNS</strong>
+            <a id="promo-video-dl" href="media/localkvflash-v040-coding-benchmark-en.mp4" target="_blank" rel="noopener" data-i18n="demo.openMp4">Open MP4 ↗</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="video-kpi-grid">
+        <div class="video-kpi">
+          <div class="k" data-i18n="demo.k1">60S CODE OUTPUT</div>
+          <div class="v">4,861 tok</div>
+          <div class="s" data-i18n="demo.s1">vs 2,247 tok OFF (+116% · 2.16× faster)</div>
+        </div>
+        <div class="video-kpi">
+          <div class="k" data-i18n="demo.k2">PEAK DECODE SPEED</div>
+          <div class="v">121.5 tok/s</div>
+          <div class="s" data-i18n="demo.s2">vs 46.5 tok/s OFF (2.61× peak · 89.0 mean)</div>
+        </div>
+        <div class="video-kpi">
+          <div class="k" data-i18n="demo.k3">PHYSICAL RAM SAVED</div>
+          <div class="v">-11.67 GB</div>
+          <div class="s" data-i18n="demo.s3">22.64 vs 34.31 GB Metal active RAM</div>
+        </div>
+        <div class="video-kpi">
+          <div class="k" data-i18n="demo.k4">PROCESS CPU LOAD</div>
+          <div class="v">-51% CPU</div>
+          <div class="s" data-i18n="demo.s4">40.6% ON vs 82.3% OFF average CPU</div>
+        </div>
+      </div>
+    </section>
+
     <!-- Interactive RAM Tier Benchmarks -->
     <section id="benchmarks" class="block">
       <div class="section-head">
         <div>
-          <div class="section-kicker" data-i18n="bench.kicker">01 / Real-Machine Telemetry</div>
+          <div class="section-kicker" data-i18n="bench.kicker">02 / Real-Machine Telemetry</div>
           <h2 class="section-title" data-i18n="bench.title">Measured across 16 GB to 48 GB+ laptops</h2>
         </div>
         <div class="tier-switcher" role="tablist" aria-label="Select Laptop RAM Tier">
@@ -1393,7 +1552,7 @@
       </div>
 
       <figure class="bench-overview-card">
-        <img src="benchmark-overview.png" alt="LocalKVFlash v0.3.3 Real-Machine Benchmark Telemetry vs LM Studio (MLX & GGUF)" loading="eager" />
+        <img src="benchmark-overview.png" alt="LocalKVFlash v0.4.0 Real-Machine Benchmark Telemetry vs LM Studio (MLX & GGUF)" loading="eager" />
         <figcaption class="bench-overview-cap">
           <span data-i18n="bench.chartCap">Real-machine comparison vs LM Studio (Apple M4 Pro 48 GB · simulated 16 / 24 / 32 / 48 GB caps · end-to-end HTTP API)</span>
           <strong>0.000000 DRIFT · 0 B EXIT</strong>
@@ -1505,7 +1664,7 @@
     <section id="architecture" class="block">
       <div class="section-head">
         <div>
-          <div class="section-kicker" data-i18n="arch.kicker">02 / For Developers · Architecture &amp; Principles</div>
+          <div class="section-kicker" data-i18n="arch.kicker">03 / For Developers · Architecture &amp; Principles</div>
           <h2 class="section-title" data-i18n="arch.title">Storage-compute co-design for personal hardware</h2>
         </div>
         <p class="section-note" data-i18n="arch.note">
@@ -1582,7 +1741,7 @@
     <section id="accelerators" class="block">
       <div class="section-head">
         <div>
-          <div class="section-kicker" data-i18n="acc.kicker">03 / 6-Tier Lossless Speculative Stack</div>
+          <div class="section-kicker" data-i18n="acc.kicker">04 / 6-Tier Lossless Speculative Stack</div>
           <h2 class="section-title" data-i18n="acc.title">Automatic acceleration for Qwen, DeepSeek, MiniMax, GLM, Gemma &amp; Llama</h2>
         </div>
         <p class="section-note" data-i18n="acc.note">
@@ -1657,7 +1816,7 @@
     <section id="models" class="block">
       <div class="section-head">
         <div>
-          <div class="section-kicker" data-i18n="mod.kicker">04 / First-Time Model Guide</div>
+          <div class="section-kicker" data-i18n="mod.kicker">05 / First-Time Model Guide</div>
           <h2 class="section-title" data-i18n="mod.title">No models yet? Pick one by your Mac RAM</h2>
         </div>
         <p class="section-note" data-i18n="mod.note">
@@ -1734,48 +1893,48 @@
     <section id="downloads" class="block">
       <div class="section-head">
         <div>
-          <div class="section-kicker" data-i18n="dl.kicker">05 / Releases &amp; Monorepo Modules</div>
-          <h2 class="section-title" data-i18n="dl.title">Download v0.3.3 or embed in 3 lines of code</h2>
+          <div class="section-kicker" data-i18n="dl.kicker">06 / Releases &amp; Monorepo Modules</div>
+          <h2 class="section-title" data-i18n="dl.title">Download v0.4.0 or embed in 3 lines of code</h2>
         </div>
         <p class="section-note" data-i18n="dl.note">
-          Every release artifact is built and published on GitHub only after passing the full automated test suite (57 pytest + real GGUF E2E + npm test + ruff + swiftc).
+          Every release artifact is built and published on GitHub only after passing the full automated test suite (110 pytest + live 3-MoE stress gate + npm test + ruff + swiftc).
         </p>
       </div>
 
       <div class="dl-grid">
-        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3" target="_blank" rel="noopener">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0" target="_blank" rel="noopener">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           </div>
           <div class="os">macOS Apple Silicon</div>
-          <div class="artifact">LocalKVFlash-0.3.3-macos-arm64.dmg</div>
+          <div class="artifact">LocalKVFlash-0.4.0-macos-arm64.dmg</div>
           <div class="cta"><span data-i18n="dl.get">Download .dmg</span> <span>↗</span></div>
         </a>
 
-        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3" target="_blank" rel="noopener">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0" target="_blank" rel="noopener">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/></svg>
           </div>
           <div class="os">Windows 10 / 11</div>
-          <div class="artifact">LocalKVFlash-0.3.3-windows.zip</div>
+          <div class="artifact">LocalKVFlash-0.4.0-windows.zip</div>
           <div class="cta"><span data-i18n="dl.getWin">Download .zip</span> <span>↗</span></div>
         </a>
 
-        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3" target="_blank" rel="noopener">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0" target="_blank" rel="noopener">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           </div>
           <div class="os">Linux x64 / arm64</div>
-          <div class="artifact">LocalKVFlash-0.3.3-linux.tar.gz</div>
+          <div class="artifact">LocalKVFlash-0.4.0-linux.tar.gz</div>
           <div class="cta"><span data-i18n="dl.getLinux">Download .tar.gz</span> <span>↗</span></div>
         </a>
 
-        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.3.3" target="_blank" rel="noopener">
+        <a class="dl-card" href="https://github.com/jfson/LocalKVFlash/releases/tag/v0.4.0" target="_blank" rel="noopener">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 9.4 7.55 4.24"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/></svg>
           </div>
           <div class="os">Python SDK &amp; npm CLI</div>
-          <div class="artifact">localkvflash-0.3.3 (.whl / .tgz)</div>
+          <div class="artifact">localkvflash-0.4.0 (.whl / .tgz)</div>
           <div class="cta"><span data-i18n="dl.getSdk">SDK Releases</span> <span>↗</span></div>
         </a>
       </div>
@@ -1906,6 +2065,7 @@
 
     const I18N = {
       en: {
+        "nav.demo": "Live Demo",
         "nav.bench": "Benchmarks",
         "nav.arch": "Architecture",
         "nav.accel": "Accelerators",
@@ -1929,7 +2089,20 @@
         "p3.sub": "Bit-exact native weights (max_logit_diff = 0). Unlocks Qwen4-35B-QAT-5.2bit on a 32 GB Mac by saving 11.92 GiB.",
         "p4.title": "Work Uninterrupted",
         "p4.sub": "Run big local models without slowing down your Mac or PC — your browser, editor & daily apps stay smooth, with 0 B left when closed.",
-        "bench.kicker": "01 / Real-Machine Telemetry",
+        "demo.kicker": "01 / 60s Live Coding Benchmark",
+        "demo.title": "Standard MLX (OFF) vs LocalKVFlash (ON)",
+        "demo.note": "Two isolated sequential 60-second coding-edit runs on the exact same Apple M4 Pro 48 GB (zero CPU contention), rendered side-by-side from raw exported telemetry.",
+        "demo.cap": "Qwen4-35B-A3B-QAT-5.2bit · Apple M4 Pro 48 GB · Peak gap frame t=45.2s (117.4 vs 39.4 tok/s)",
+        "demo.openMp4": "Open MP4 ↗",
+        "demo.k1": "60S CODE OUTPUT",
+        "demo.s1": "vs 2,247 tok OFF (+116% · 2.16× faster)",
+        "demo.k2": "PEAK DECODE SPEED",
+        "demo.s2": "vs 46.5 tok/s OFF (2.61× peak · 89.0 mean)",
+        "demo.k3": "PHYSICAL RAM SAVED",
+        "demo.s3": "22.64 vs 34.31 GB Metal active RAM",
+        "demo.k4": "PROCESS CPU LOAD",
+        "demo.s4": "40.6% ON vs 82.3% OFF average CPU",
+        "bench.kicker": "02 / Real-Machine Telemetry",
         "bench.title": "Measured across 16 GB to 48 GB+ laptops",
         "bench.chartCap": "Real-machine comparison vs LM Studio (Apple M4 Pro 48 GB · simulated 16 / 24 / 32 / 48 GB caps · end-to-end HTTP API)",
         "bench.nativeCap": "Physical GPU/LLM RAM Ceiling",
@@ -1945,7 +2118,7 @@
         "tbl.decode": "Accelerated Decode",
         "tbl.restore": "Context Restore",
         "tbl.exit": "On Exit",
-        "arch.kicker": "02 / For Developers · Architecture & Principles",
+        "arch.kicker": "03 / For Developers · Architecture & Principles",
         "arch.title": "Storage-compute co-design for personal hardware",
         "arch.note": "Built on Typer, Rich, MLX-LM, and llama.cpp — bringing cluster-grade NVMe KV-cache engineering to everyday laptops.",
         "insp.title": "Direct Inspiration: MiniMax MFlashKV",
@@ -1958,7 +2131,7 @@
         "a3.desc": "Shares Agent System + Tools prompts across sessions (28.9×–40.2× TTFT speedup) and restores 64K hybrid Linear/SWA/Attention states in 0.63 s instead of 3+ minutes.",
         "a4.title": "Zero-Footprint On Exit",
         "a4.desc": "Default ephemeral mode unlinks slab files and SQLite WAL indices instantaneously on exit or crash recovery — returning 100% of RAM and SSD storage (strictly 0 B left behind).",
-        "acc.kicker": "03 / 6-Tier Lossless Speculative Stack",
+        "acc.kicker": "04 / 6-Tier Lossless Speculative Stack",
         "acc.title": "Automatic acceleration for Qwen, DeepSeek, MiniMax, GLM, Gemma & Llama",
         "acc.note": "Every accelerator verifies strictly against target model logits — 100% lossless, auto-selected by SpeculationGovernor, and toggleable live.",
         "ac1.desc": "Parallel 8–16 token block-diffusion drafting with universal layer tapping and recursive VLM unwrapping (Qwen, Gemma 4, Llama).",
@@ -1967,7 +2140,7 @@
         "ac4.desc": "Pairs compact same-family draft models with an Active-Parameter Ratio Guard (draft ≤ 25% target active params) to prevent MoE slowdowns.",
         "ac5.desc": "Zero-VRAM 4..5-gram prompt lookup on both MLX and llama.cpp GGUF — delivering 131.8 tok/s MLX (+63%) and 110.8 tok/s GGUF (+58%) on code edits.",
         "ac6.desc": "mx.async_eval Metal overlap plus an adaptive cooldown circuit breaker that guarantees non-repetitive chat never regresses.",
-        "mod.kicker": "04 / First-Time Model Guide",
+        "mod.kicker": "05 / First-Time Model Guide",
         "mod.title": "No models yet? Pick one by your Mac RAM",
         "mod.note": "LocalKVFlash does not bundle multi-GB weights. Download any MLX (Mac) or GGUF (Win/Linux) model via LM Studio or Hugging Face — LocalKVFlash auto-scans both folders on launch.",
         "mod.boxTitle": "Where to Download Open-Source Models",
@@ -1982,9 +2155,9 @@
         "mod.r32": "Flagship 30B–35B coding & reasoning with cold-table SSD offload",
         "mod.r48": "32B–35B flagship + 64K multi-agent pools with >20 GB free RAM",
         "mod.r64": "Full 70B+ & 8-bit fidelity with massive multi-session SSD pools",
-        "dl.kicker": "05 / Releases & Monorepo Modules",
-        "dl.title": "Download v0.3.3 or embed in 3 lines of code",
-        "dl.note": "Every release artifact is built and published on GitHub only after passing the full automated test suite (57 pytest + real GGUF E2E + npm test + ruff + swiftc).",
+        "dl.kicker": "06 / Releases & Monorepo Modules",
+        "dl.title": "Download v0.4.0 or embed in 3 lines of code",
+        "dl.note": "Every release artifact is built and published on GitHub only after passing the full automated test suite (110 pytest + live 3-MoE stress gate + npm test + ruff + swiftc).",
         "dl.get": "Download .dmg",
         "dl.getWin": "Download .zip",
         "dl.getLinux": "Download .tar.gz",
@@ -1993,6 +2166,7 @@
         "repo.app": "Minimalist Apple-style native macOS Apple Silicon app (.dmg) + Windows & Linux desktop launchers, 12 offline languages, live RAM/SSD gauges, and 1-click Agent setup."
       },
       zh: {
+        "nav.demo": "实机对比",
         "nav.bench": "性能实测",
         "nav.arch": "实现原理",
         "nav.accel": "加速引擎",
@@ -2016,7 +2190,20 @@
         "p3.sub": "比特级原样精度（max_logit_diff = 0.000000），32 GB Mac 立省 11.92 GiB 内存直接解锁 Qwen4-35B-QAT-5.2bit。",
         "p4.title": "跑大模型不影响日常工作",
         "p4.sub": "本地运行大参数模型也不拖慢电脑，刷网页、写代码、多开办公软件照样丝滑，关闭瞬间 0 B 自动归还。",
-        "bench.kicker": "01 / 真机实测遥测",
+        "demo.kicker": "01 / 60 秒真机 Coding 实录对比",
+        "demo.title": "不开 (OFF) vs 开启 LocalKVFlash (ON)",
+        "demo.note": "在同一台 Apple M4 Pro 48 GB 上分两次独立顺序运行 60 秒代码编辑任务（彻底避免 CPU/GPU 抢占），导出原始遥测数据后渲染双语同屏对比。",
+        "demo.cap": "千问 Qwen4-35B-A3B-QAT-5.2bit · Apple M4 Pro 48 GB · 封面截取最大差值帧 t=45.2s（117.4 vs 39.4 tok/s）",
+        "demo.openMp4": "打开原视频 MP4 ↗",
+        "demo.k1": "60 秒代码产出",
+        "demo.s1": "不开仅 2,247 tok（+116% · 全程 2.16×）",
+        "demo.k2": "峰值解码速度",
+        "demo.s2": "不开峰值 46.5 tok/s（2.61× 峰值 · 均速 89.0）",
+        "demo.k3": "物理内存直省",
+        "demo.s3": "Metal 活跃内存 22.64 vs 34.31 GB",
+        "demo.k4": "进程 CPU 占用",
+        "demo.s4": "开启平均 40.6% vs 不开 82.3%",
+        "bench.kicker": "02 / 真机实测遥测",
         "bench.title": "覆盖 16 GB 至 48 GB+ 笔记本实测数据",
         "bench.chartCap": "真机实测对照 LM Studio（Apple M4 Pro 48 GB · 模拟 16 / 24 / 32 / 48 GB 上限 · 端到端 HTTP API）",
         "bench.nativeCap": "原生可用 GPU / 模型内存上限",
@@ -2032,7 +2219,7 @@
         "tbl.decode": "投机加速生成速度",
         "tbl.restore": "长上下文恢复",
         "tbl.exit": "退出残留",
-        "arch.kicker": "02 / 面向开发者 · 核心架构与原理",
+        "arch.kicker": "03 / 面向开发者 · 核心架构与原理",
         "arch.title": "将集群级存算协同带给每一台个人电脑",
         "arch.note": "基于 Typer、Rich、MLX-LM 与 llama.cpp 构建，无需重下模型即可直接接管本机开源模型库。",
         "insp.title": "核心灵感来源：MiniMax MFlashKV",
@@ -2045,7 +2232,7 @@
         "a3.desc": "自动跨会话共享 Agent 的 System + Tools 提示词（提速 28.9×–40.2×），64K 混合架构长对话 0.63 秒原地复活。",
         "a4.title": "退出 0 字节零残留",
         "a4.desc": "默认采用 Ephemeral 临时池，软件进程退出或异常恢复时自动清除全部 Slab 与 SQLite WAL 索引，完全不影响电脑日常使用。",
-        "acc.kicker": "03 / 6 层无损开源投机加速引擎",
+        "acc.kicker": "04 / 6 层无损开源投机加速引擎",
         "acc.title": "自动适配 Qwen、DeepSeek、MiniMax、GLM、Gemma 与 Llama",
         "acc.note": "每一层均经目标模型严格校验，100% 无损输出，由 SpeculationGovernor 自动匹配并在顶部支持一键实时开关。",
         "ac1.desc": "8–16 token 并行块扩散草稿，通用层探针并自动兼容多模态 VLM 嵌套结构（Qwen / Gemma 4 / Llama）。",
@@ -2054,7 +2241,7 @@
         "ac4.desc": "同家族小草稿模型自动配对，内置激活参数比护栏（草稿 ≤ 主模型激活参数 25%）杜绝 MoE 减速。",
         "ac5.desc": "0 额外显存的自适应 4..5-gram 提示词查表，全面覆盖 MLX（131.8 tok/s，+63%）与 GGUF（110.8 tok/s，+58%）。",
         "ac6.desc": "Metal 异步流水线（mx.async_eval）叠加自适应冷却熔断器，确保非重复闲聊零回退。",
-        "mod.kicker": "04 / 新手选模型指南",
+        "mod.kicker": "05 / 新手选模型指南",
         "mod.title": "还没有模型？按你的 Mac 内存挑一个免费开源模型",
         "mod.note": "LocalKVFlash 本身不包含几十 GB 模型文件。去 LM Studio 或 Hugging Face（抱抱脸）下载任意 MLX（Mac 首选）或 GGUF 模型后，启动软件即自动扫描识别。",
         "mod.boxTitle": "去哪里下载开源模型？",
@@ -2069,9 +2256,9 @@
         "mod.r32": "借助冷表 SSD 卸载，越级流畅跑 30B–35B 旗舰代码与推理模型",
         "mod.r48": "32B–35B 旗舰 + 多 Agent 64K 并发，仍为日常工作留出 >20 GB 内存",
         "mod.r64": "畅跑 70B+ 旗舰或 8-bit 满血精度，搭配超大 SSD 多会话缓存池",
-        "dl.kicker": "05 / Release 发行版与仓库模块",
-        "dl.title": "下载 v0.3.3 桌面端或 3 行代码嵌入 SDK",
-        "dl.note": "所有发行包均在 57 项 pytest、真 GGUF 端到端、npm test、ruff 与 swiftc 全量自动化验证通过后构建发布至 GitHub Releases。",
+        "dl.kicker": "06 / Release 发行版与仓库模块",
+        "dl.title": "下载 v0.4.0 桌面端或 3 行代码嵌入 SDK",
+        "dl.note": "所有发行包均在 110 项 pytest、三款真机 MoE 压测门禁、npm test、ruff 与 swiftc 全量自动化验证通过后构建发布至 GitHub Releases。",
         "dl.get": "下载 .dmg",
         "dl.getWin": "下载 .zip",
         "dl.getLinux": "下载 .tar.gz",
@@ -2084,6 +2271,66 @@
     let currentLang = "en";
     let currentTier = "16";
     let currentCmdMode = "agent";
+    let currentVideoLang = "en";
+
+    const VIDEO_MEDIA = {
+      en: {
+        video: "media/localkvflash-v040-coding-benchmark-en.mp4",
+        poster: "media/localkvflash-v040-cover-en.png",
+        fallbackVideo: "https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/localkvflash-v040-coding-benchmark-en.mp4",
+        fallbackPoster: "https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/localkvflash-v040-cover-en.png"
+      },
+      zh: {
+        video: "media/localkvflash-v040-coding-benchmark-cn.mp4",
+        poster: "media/localkvflash-v040-cover-cn.png",
+        fallbackVideo: "https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/localkvflash-v040-coding-benchmark-cn.mp4",
+        fallbackPoster: "https://raw.githubusercontent.com/jfson/LocalKVFlash/main/assets/localkvflash-v040-cover-cn.png"
+      }
+    };
+
+    function setPromoVideoLang(vlang) {
+      currentVideoLang = vlang === "zh" ? "zh" : "en";
+      const cfg = VIDEO_MEDIA[currentVideoLang];
+      const videoEl = document.getElementById("promo-video");
+      const srcEl = document.getElementById("promo-video-src");
+      const dlEl = document.getElementById("promo-video-dl");
+      document.querySelectorAll(".video-lang-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.vlang === currentVideoLang);
+      });
+      if (!videoEl || !srcEl) return;
+      const isLocalFile = window.location.protocol === "file:";
+      const targetVideo = isLocalFile ? ("../assets/" + cfg.video.split("/").pop()) : cfg.video;
+      const targetPoster = isLocalFile ? ("../assets/" + cfg.poster.split("/").pop()) : cfg.poster;
+      const wasPlaying = !videoEl.paused && !videoEl.ended;
+      const prevTime = videoEl.currentTime || 0;
+      videoEl.dataset.fallbackTried = "0";
+      videoEl.poster = targetPoster;
+      srcEl.src = targetVideo;
+      if (dlEl) dlEl.href = targetVideo;
+      videoEl.load();
+      if (wasPlaying) {
+        videoEl.addEventListener("loadedmetadata", () => {
+          try { videoEl.currentTime = Math.min(prevTime, videoEl.duration || prevTime); } catch {}
+          videoEl.play().catch(() => {});
+        }, { once: true });
+      }
+    }
+
+    (function bindVideoFallback() {
+      const videoEl = document.getElementById("promo-video");
+      const srcEl = document.getElementById("promo-video-src");
+      if (!videoEl || !srcEl) return;
+      srcEl.addEventListener("error", () => {
+        if (videoEl.dataset.fallbackTried === "1") return;
+        videoEl.dataset.fallbackTried = "1";
+        const cfg = VIDEO_MEDIA[currentVideoLang];
+        videoEl.poster = cfg.fallbackPoster;
+        srcEl.src = cfg.fallbackVideo;
+        const dlEl = document.getElementById("promo-video-dl");
+        if (dlEl) dlEl.href = cfg.fallbackVideo;
+        videoEl.load();
+      });
+    })();
 
     function renderCmdBar() {
       const activeTab = document.querySelector(`.cmd-tab[data-mode="${currentCmdMode}"]`) || document.querySelector(".cmd-tab");
@@ -2134,7 +2381,12 @@
       });
       renderTier(currentTier);
       renderCmdBar();
+      setPromoVideoLang(lang);
     }
+
+    document.querySelectorAll(".video-lang-btn").forEach(btn => {
+      btn.addEventListener("click", () => setPromoVideoLang(btn.dataset.vlang));
+    });
 
     document.querySelectorAll(".tier-btn").forEach(btn => {
       btn.addEventListener("click", () => renderTier(btn.dataset.tier));
